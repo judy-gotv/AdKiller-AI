@@ -5,13 +5,26 @@
 <h1 align="center">AI-智能广告杀手 v0.2.1</h1>
 
 <p align="center">
-  <strong>开源自托管、全模型通用、傻瓜式管理的 Telegram AI 反广告守卫</strong><br/>
-  一行 Bash 零门槛部署 · 任意 OpenAI 兼容单模型自动探测多模态识图 · 拉群发 <code>/config</code> 点按钮即用
+  <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
+  支持 OpenAI 兼容模型与可选多模态审核 · 群内通过 <code>/config</code> 配置 · Docker 支持 x86-64 和 ARM64
 </p>
 
 ---
 
-## 🚀 1 分钟快速安装（免 `nano` 编辑）
+## v0.2.1 更新一览
+
+| 功能 | 在哪里设置 |
+| --- | --- |
+| **分层审核**：可审核新成员前 3、5 或 10 条，之后按链接、附件等风险信号送审 | `/config` → **豁免 / 绕过规则** |
+| **全自动封禁并踢出**：原自动模式名称更新，阈值和灰区规则不变 | `/config` → **模式** |
+| **解封申诉**：成员申请后由群管决定解封或维持封禁，不自动加白 | `/config` → **解封申诉** |
+| **私聊日志**：可关闭推送或指定本群管理员，支持 `@用户名` 和数字 ID | `/config` → **私聊日志设置** |
+| **群商城与免费抽奖**：面板里配置、预览，再确认上架或发布；两者按群默认关闭 | `/config` → **商城管理** / **抽奖设置** |
+
+[从源码安装](#source-install) · [使用 GHCR 镜像](#container-install) · [0.2.1 双架构构建记录](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50839883624)
+
+<a id="source-install"></a>
+## 🚀 从源码安装（推荐使用向导）
 
 ### 一行 Bash 全自动安装并启动（推荐）
 
@@ -26,8 +39,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/judy-gotv/AdKiller-AI/main/s
 2. **你的纯数字 User ID（`OWNER_IDS`，注意不是 `@用户名`）**：私聊 `@userinfobot` 或 `@MissRose_bot` 发 `/id` 即可复制。
    * *(可选 · 防陌生人拉群)* 拉进自己群后，可在 `@BotFather` 发 `/setjoingroups` → `Disable`。
 
-### 跟着向导 30 秒跑起来
-1. **自动配置与建站**：向导自动拉取代码，隐藏回显输入 **Bot Token**（自动反查并打印 `https://t.me/<username>` 直达链接）与 **超管 ID**，可选一键把机器人换上**AI-智能广告杀手官方头像、名称与简介**，以 `600` 权限生成 `.env`、注册全局终端命令 **`adkiller`** 并构建启动 Docker 容器。
+### 使用向导完成配置
+1. **配置并启动容器**：向导自动拉取代码，隐藏回显输入 **Bot Token**（自动反查并打印 `https://t.me/<username>` 直达链接）与 **超管 ID**，可选一键把机器人换上**AI-智能广告杀手官方头像、名称与简介**，以 `600` 权限生成 `.env`、注册全局终端命令 **`adkiller`** 并构建启动 Docker 容器。
 2. **配置 AI 接口与 API Key（随时热更新，不填也能跑）**：
    * **方式 A（推荐 · 私聊点按钮）**：私聊你的机器人发 `/start` → 点 **`🤖 配置 AI 接口 / API Key`** → 选服务商预设或自定义地址 → 填入 API Key，**立即热生效并自动探测多模态识图**，无需重启容器。
    * **方式 B（终端填写）**：在 `setup.sh` 第 3 步直接填写，或随时运行 `adkiller config`；若手动修改了 `.env`，执行 `adkiller restart`（内部使用 `docker compose up -d --force-recreate adkiller`）即可重新加载最新环境变量。
@@ -159,18 +172,37 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 | `/spam` 或 `/report` | 群内回复消息 | 群友举报漏网广告至管理员私聊一键处决（管理员使用直接秒封） |
 | `/trust` / `/untrust` | 群内回复消息 | 加入/移出本群永久白名单 |
 | `/sban` | 群内回复消息 | 管理员一键秒封、清空历史并写入重复广告黑库 |
+| `/appeal` | 私聊 | 查看并提交自己的解封申请（群管开启后可用） |
+| `/shop` | 群内 | 浏览本群商品目录（群管开启后可用） |
+| `/raffle` | 群内 | 查看免费抽奖提示；报名请点活动卡片 |
 
-## 📦 GitHub Actions 多架构镜像
+<a id="container-install"></a>
+## 📦 使用 GHCR 多架构镜像
 
-GitHub Actions 在向 `main` 推送或提出 PR 时跑测试；推送与程序版本一致的 `vX.Y.Z` 标签后，构建并发布一份同时支持 `linux/amd64` 和 `linux/arm64` 的 GHCR 镜像，再检查远端镜像清单。不会自动更改已经运行的 Bot。
+`ghcr.io/judy-gotv/adkiller-ai:0.2.1` 已由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50839883624) 构建并校验，同时支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像，无需手动指定平台。
+
+以下示例用于**全新安装**。在独立目录准备 `.env`：可复制 [v0.2.1 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.1/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
+mkdir -p data
+chmod 600 .env
 docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.1
+docker run -d --name adkiller --restart unless-stopped \
+  --env-file .env -v "$PWD/data:/app/data" \
+  ghcr.io/judy-gotv/adkiller-ai:0.2.1
+docker logs --tail 50 adkiller
 ```
 
-如果标签构建未自动触发，可在 GitHub Actions 的 **Multi-arch container → Run workflow** 中选择 `main`，输入已有的发布标签（例如 `v0.2.1`）。工作流会检出标签指向的源码，校验版本后发布，无需重打标签。
+Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`。若镜像拉取提示未授权，请用有读取权限的 GitHub 账号登录 GHCR 后再试。
 
-如果 GHCR 软件包设为私有，需用有读取权限的 GitHub 账号登录 GHCR 后再拉取。原有 Docker Compose 源码构建和一键更新方式保持不变。
+**已有部署：** 不要用同一个 Bot Token 同时启动两个容器。继续使用原来的 Docker Compose 或 `adkiller update` 即可。若要迁移为镜像部署，先备份 `.env` 和 `data/`、停止旧实例，再复用配置和数据目录。
+
+<details>
+<summary>维护者：手动触发镜像构建</summary>
+
+`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.1`）。工作流检出该标签源码、验证版本、测试、构建并校验清单。不移动标签，也不部署线上 Bot。
+
+</details>
 
 ## 📝 自动封禁、解封申诉与私聊日志
 
@@ -187,7 +219,8 @@ docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.1
 
 - **商城管理**：按键新增商品，分别填写名称、价格、购买链接和可选照片；商品列表内可逐件确认下架。
 - **抽奖设置**：分别填写活动名称、奖品名称、奖品总份数、中奖人数和开奖时间。每名中奖者固定 1 份，中奖人数不能超过总份数。时间支持发布后 1–10080 分钟，或带时区的指定时间（例如 `2026-12-25 20:00 +08:00`，须在未来 7 天内）；群内打开的话题面板会将活动发布到该话题。面板还可确认取消正在进行的抽奖，或查看最近 5 场结果。
-- **快捷指令仍可用**：
+
+### 快捷指令
 
 - `/shop`：打开群商城；`/shop 12`：看编号 12 的商品及图片。分页与商品列表按群隔离。
 - `/shopadmin add 名称 | 价格 | https://店铺链接`：添加商品。若要添加图片，可回复一张商品照片再发此指令。每群最多 50 件商品。
