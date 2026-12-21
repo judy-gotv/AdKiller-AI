@@ -21,23 +21,46 @@
 | **私聊日志**：可关闭推送或指定本群管理员，支持 `@用户名` 和数字 ID | `/config` → **私聊日志设置** |
 | **群商城与免费抽奖**：面板里配置、预览，再确认上架或发布；两者按群默认关闭 | `/config` → **商城管理** / **抽奖设置** |
 
-[从源码安装](#source-install) · [使用 GHCR 镜像](#container-install) · [0.2.1 双架构构建记录](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50839883624)
+[Docker 部署（推荐）](#container-install) · [一行 Bash 安装](#source-install) · [0.2.1 双架构构建记录](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50839883624)
+
+## 🚀 快速部署
+
+两种方式选一种：**推荐使用 Docker 镜像**，无需在服务器本地构建；想用交互式向导和终端管理命令，可选择一行 Bash。
+
+### 部署前准备两项配置
+1. **Bot Token**：在 Telegram 找 `@BotFather` 发 `/newbot` 获取 `TELEGRAM_BOT_TOKEN`，并顺手发 `/setprivacy` → 选中你的 Bot → `Disable`（关闭隐私模式，否则机器人读不到群消息）。
+2. **你的纯数字 User ID（`OWNER_IDS`，注意不是 `@用户名`）**：私聊 `@userinfobot` 或 `@MissRose_bot` 发 `/id` 即可复制。
+   * *(可选 · 防陌生人拉群)* 拉进自己群后，可在 `@BotFather` 发 `/setjoingroups` → `Disable`。
+
+<a id="container-install"></a>
+### 方式一：Docker 镜像部署（推荐）
+
+`ghcr.io/judy-gotv/adkiller-ai:0.2.1` 已由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50839883624) 构建并校验，同时支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像，无需手动指定平台。
+
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.1 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.1/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+
+```bash
+mkdir -p data
+chmod 600 .env
+docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.1
+docker run -d --name adkiller --restart unless-stopped \
+  --env-file .env -v "$PWD/data:/app/data" \
+  ghcr.io/judy-gotv/adkiller-ai:0.2.1
+docker logs --tail 50 adkiller
+```
+
+Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`。若镜像拉取提示未授权，请用有读取权限的 GitHub 账号登录 GHCR 后再试。
+
+**已有部署：** 不要用同一个 Bot Token 同时启动两个容器。继续使用原来的 Docker Compose 或 `adkiller update` 即可。若要迁移为镜像部署，先备份 `.env` 和 `data/`、停止旧实例，再复用配置和数据目录。
 
 <a id="source-install"></a>
-## 🚀 从源码安装（推荐使用向导）
-
-### 一行 Bash 全自动安装并启动（推荐）
+### 方式二：一行 Bash 全自动安装并启动（备选）
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/judy-gotv/AdKiller-AI/main/setup.sh)
 ```
 
 > **手动克隆安装**：`git clone https://github.com/judy-gotv/AdKiller-AI.git && cd AdKiller-AI && bash setup.sh`
-
-### 安装前准备两样东西
-1. **Bot Token**：在 Telegram 找 `@BotFather` 发 `/newbot` 获取 `TELEGRAM_BOT_TOKEN`，并顺手发 `/setprivacy` → 选中你的 Bot → `Disable`（关闭隐私模式，否则机器人读不到群消息）。
-2. **你的纯数字 User ID（`OWNER_IDS`，注意不是 `@用户名`）**：私聊 `@userinfobot` 或 `@MissRose_bot` 发 `/id` 即可复制。
-   * *(可选 · 防陌生人拉群)* 拉进自己群后，可在 `@BotFather` 发 `/setjoingroups` → `Disable`。
 
 ### 使用向导完成配置
 1. **配置并启动容器**：向导自动拉取代码，隐藏回显输入 **Bot Token**（自动反查并打印 `https://t.me/<username>` 直达链接）与 **超管 ID**，可选一键把机器人换上**AI-智能广告杀手官方头像、名称与简介**，以 `600` 权限生成 `.env`、注册全局终端命令 **`adkiller`** 并构建启动 Docker 容器。
@@ -176,33 +199,10 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 | `/shop` | 群内 | 浏览本群商品目录（群管开启后可用） |
 | `/raffle` | 群内 | 查看免费抽奖提示；报名请点活动卡片 |
 
-<a id="container-install"></a>
-## 📦 使用 GHCR 多架构镜像
-
-`ghcr.io/judy-gotv/adkiller-ai:0.2.1` 已由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50839883624) 构建并校验，同时支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像，无需手动指定平台。
-
-以下示例用于**全新安装**。在独立目录准备 `.env`：可复制 [v0.2.1 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.1/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
-
-```bash
-mkdir -p data
-chmod 600 .env
-docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.1
-docker run -d --name adkiller --restart unless-stopped \
-  --env-file .env -v "$PWD/data:/app/data" \
-  ghcr.io/judy-gotv/adkiller-ai:0.2.1
-docker logs --tail 50 adkiller
-```
-
-Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`。若镜像拉取提示未授权，请用有读取权限的 GitHub 账号登录 GHCR 后再试。
-
-**已有部署：** 不要用同一个 Bot Token 同时启动两个容器。继续使用原来的 Docker Compose 或 `adkiller update` 即可。若要迁移为镜像部署，先备份 `.env` 和 `data/`、停止旧实例，再复用配置和数据目录。
-
-<details>
-<summary>维护者：手动触发镜像构建</summary>
+## 📦 GitHub Actions 镜像发布
 
 `main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.1`）。工作流检出该标签源码、验证版本、测试、构建并校验清单。不移动标签，也不部署线上 Bot。
 
-</details>
 
 ## 📝 自动封禁、解封申诉与私聊日志
 
