@@ -270,6 +270,9 @@ async def handle_appeal_callback(update, context) -> None:
     if not store.decide(token, status):
         await q.answer("申请状态已改变，请核对当前群成员状态。", show_alert=True)
         return
+    workbench = getattr(engine.storage, "workbench", None)
+    if status == "allowed" and workbench:
+        workbench.clear_penalty(case["chat_id"], case["user_id"], "ban")
     text = "✅ 已解封，成员可自行重新入群。" if status == "allowed" else "🚫 管理员已维持原封禁。"
     await q.answer("已处理")
     await q.edit_message_text(text)
