@@ -10,6 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from .addons_store import AddonStore
+from .appeals import ModerationStore
+
+LAYERED_REVIEW_LIMITS = (3, 5, 10)
+
 
 @dataclass
 class GroupSettings:
@@ -48,7 +53,8 @@ class GroupSettings:
     exempt_reply_cache: bool = True       # Replies skip shared spam_cache auto-ban (always per-person review)
     admin_cache_fallback: bool = True     # Fall back to last known admin list (<=30m) on transient API timeout to avoid deleting admin msgs
     local_rules_enabled: bool = False     # Local keyword heuristic rules: OFF by default (let AI judge semantics to avoid polysemy false positives!)
-    first_message_only: bool = True       # Review each ordinary member's first message only
+    first_message_only: bool = True       # Legacy first/continuous setting
+    layered_review_limit: int = 0         # 0 = use legacy setting; otherwise review this many starter messages
 
 
 class Storage:
@@ -60,6 +66,8 @@ class Storage:
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self._init_schema()
         self._migrate_schema()
+        self.addons = AddonStore(self.conn)
+        self.moderation = ModerationStore(self.conn)
         if os.name != "nt":
             for p in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
                 if p.exists():
@@ -112,6 +120,7 @@ class Storage:
                 admin_cache_fallback INTEGER NOT NULL DEFAULT 1,
                 local_rules_enabled INTEGER NOT NULL DEFAULT 0,
                 first_message_only INTEGER NOT NULL DEFAULT 1,
+                layered_review_limit INTEGER NOT NULL DEFAULT 0,
                 updated_at REAL NOT NULL DEFAULT 0
             );
 
@@ -130,6 +139,13 @@ class Storage:
                 first_seen_at REAL NOT NULL,
                 first_message_reviewed INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (chat_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS layered_review_slots (
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, user_id, message_id)
             );
 
             CREATE TABLE IF NOT EXISTS repeat_suspects (
@@ -231,6 +247,7 @@ class Storage:
             "admin_cache_fallback": "INTEGER NOT NULL DEFAULT 1",
             "local_rules_enabled": "INTEGER NOT NULL DEFAULT 0",
             "first_message_only": "INTEGER NOT NULL DEFAULT 1",
+            "layered_review_limit": "INTEGER NOT NULL DEFAULT 0",
             "announce_delete_seconds": "INTEGER NOT NULL DEFAULT 1800",
             "announce_template": "TEXT NOT NULL DEFAULT ''",
         }
@@ -298,6 +315,7 @@ class Storage:
             admin_cache_fallback=bool(row["admin_cache_fallback"]),
             local_rules_enabled=bool(row["local_rules_enabled"]),
             first_message_only=bool(row["first_message_only"]),
+            layered_review_limit=int(row["layered_review_limit"]),
         )
 
     def close(self) -> None:
@@ -463,8 +481,8 @@ class Storage:
                 exempt_admins, exempt_anon_admin, exempt_linked_channel,
                 exempt_trusted, exempt_owners, external_channel_mode,
                 exempt_veteran_short, exempt_reply_cache, admin_cache_fallback,
-                local_rules_enabled, first_message_only, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                local_rules_enabled, first_message_only, layered_review_limit, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(chat_id) DO UPDATE SET
                 chat_title=excluded.chat_title,
                 enabled=excluded.enabled,
@@ -500,6 +518,7 @@ class Storage:
                 admin_cache_fallback=excluded.admin_cache_fallback,
                 local_rules_enabled=excluded.local_rules_enabled,
                 first_message_only=excluded.first_message_only,
+                layered_review_limit=excluded.layered_review_limit,
                 updated_at=excluded.updated_at
             """,
             (
@@ -538,6 +557,7 @@ class Storage:
                 int(gs.admin_cache_fallback),
                 int(gs.local_rules_enabled),
                 int(gs.first_message_only),
+                gs.layered_review_limit,
                 time.time(),
             ),
         )
@@ -638,6 +658,22 @@ class Storage:
             WHERE clean_count = 0 AND first_message_reviewed = 0
             """,
             (chat_id, user_id, time.time()),
+        )
+        self.conn.commit()
+        return result.rowcount == 1
+
+    def claim_layered_review(self, chat_id: int, user_id: int, message_id: int, limit: int) -> bool:
+        """Atomically reserve a distinct starter message, before any model request."""
+        result = self.conn.execute(
+            """
+            INSERT OR IGNORE INTO layered_review_slots (chat_id, user_id, message_id)
+            SELECT ?, ?, ?
+            WHERE (SELECT COUNT(*) FROM layered_review_slots WHERE chat_id=? AND user_id=?) < ?
+              AND COALESCE(
+                (SELECT clean_count FROM user_stats WHERE chat_id=? AND user_id=?), 0
+              ) < ?
+            """,
+            (chat_id, user_id, message_id, chat_id, user_id, limit, chat_id, user_id, limit),
         )
         self.conn.commit()
         return result.rowcount == 1

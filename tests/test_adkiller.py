@@ -1342,9 +1342,24 @@ class TestSecurityReviewRegressions(unittest.TestCase):
             self.assertEqual(gs_reloaded.external_channel_mode, "ban")
             self.assertFalse(gs_reloaded.exempt_veteran_short)
             self.assertFalse(gs_reloaded.first_message_only)
+            self.assertEqual(gs_reloaded.layered_review_limit, 3)
+            for action, expected_limit, expected_first in (
+                ("ex_layer_limit", 5, False),
+                ("ex_layer_limit", 10, False),
+                ("ex_layer_limit", 3, False),
+                ("ex_first_msg", 0, False),
+                ("ex_first_msg", 0, True),
+                ("ex_first_msg", 3, False),
+            ):
+                q.data = f"cfg:{action}:-1001"
+                asyncio.run(handle_callback(SimpleNamespace(callback_query=q), ctx_cb))
+                gs_reloaded = eng.get_group_settings(-1001, "ExGroup")
+                self.assertEqual(gs_reloaded.layered_review_limit, expected_limit)
+                self.assertEqual(gs_reloaded.first_message_only, expected_first)
 
             # 3. With exempt_admins=False & exempt_owners=False (and opt-in local_rules_enabled=True),
             #    an admin/owner CAN self-test moderation!
+            gs_reloaded.layered_review_limit = 0
             gs_reloaded.local_rules_enabled = True
             db.save_group(gs_reloaded)
             spam_text = "预付开工 日结500 帮发消息 做的联系"
@@ -2669,6 +2684,102 @@ class TestSecurityReviewRegressions(unittest.TestCase):
 
 
 class TestFirstMessageReview(unittest.IsolatedAsyncioTestCase):
+    async def test_layered_review_caps_plain_messages_but_reviews_risky_followups(self) -> None:
+        cfg = AppConfig(telegram_bot_token="t", ai_api_key="sk-test", owner_ids={999})
+        llm = UniversalAIClient("sk-test", "https://example.com/v1", "test-model")
+        self.addAsyncCleanup(llm.close)
+        llm.classify = AsyncMock(return_value=SpamVerdict(False, 0, "正常"))
+        bot = SimpleNamespace(
+            id=1,
+            get_chat_administrators=AsyncMock(return_value=[]),
+            get_chat=AsyncMock(return_value=SimpleNamespace(photo=None, bio="", personal_chat=None)),
+            delete_message=AsyncMock(),
+            ban_chat_member=AsyncMock(),
+            send_message=AsyncMock(),
+        )
+        ctx = SimpleNamespace(bot=bot)
+
+        async def deliver(engine, *, msg_id, text="正常聊天", edited=False, **kwargs):
+            msg = _fake_msg(msg_id=msg_id, text=text, **kwargs)
+            await engine.handle_message(
+                SimpleNamespace(message=None if edited else msg, edited_message=msg if edited else None), ctx
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "moderation.db")
+            with Storage(db_path) as db:
+                eng = GuardEngine(cfg, db, llm)
+                for chat_id in (-1001, -1002):
+                    gs = eng.get_group_settings(chat_id)
+                    gs.layered_review_limit = 3
+                    gs.cas_enabled = False
+                    gs.anti_flood = False
+                    gs.gray_zone_mute = False
+                    gs.announce_in_group = False
+                    db.save_group(gs)
+                await deliver(eng, msg_id=10)
+                await deliver(eng, msg_id=10)  # duplicate original
+                await deliver(eng, msg_id=10, edited=True)  # plain edit
+                await asyncio.gather(*(deliver(eng, msg_id=i) for i in range(11, 15)))
+                self.assertEqual(llm.classify.await_count, 3)
+                await deliver(eng, msg_id=10, chat_id=-1002)
+                self.assertEqual(llm.classify.await_count, 4)
+                for _ in range(3):
+                    db.increment_clean_count(-1001, 501)
+                await deliver(eng, msg_id=31, user_id=501)
+                self.assertEqual(llm.classify.await_count, 4)
+                await deliver(eng, msg_id=32, user_id=501, document=SimpleNamespace(file_name="notes.pdf"))
+                self.assertEqual(llm.classify.await_count, 5)
+
+            with Storage(db_path) as db:
+                eng = GuardEngine(cfg, db, llm)
+                await deliver(eng, msg_id=15)
+                self.assertEqual(llm.classify.await_count, 5)
+                url = "https://example.com"
+                entity = SimpleNamespace(type="url", offset=0, length=len(url))
+                await deliver(eng, msg_id=15, edited=True, text=url, entities=[entity])
+                self.assertEqual(llm.classify.await_count, 6)
+                gs = eng.get_group_settings(-1001)
+                gs.check_edited = False
+                db.save_group(gs)
+                await deliver(eng, msg_id=16, edited=True, text=url, entities=[entity])
+                self.assertEqual(llm.classify.await_count, 6)
+                await deliver(eng, msg_id=17, document=SimpleNamespace(file_name="fixture.exe"))
+                bot.delete_message.assert_any_await(-1001, 17)
+                self.assertEqual(llm.classify.await_count, 6)
+
+    def test_layered_migration_keeps_existing_groups_in_their_old_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "moderation.db")
+            with Storage(path) as db:
+                first = db.get_group(-1001)
+                continuous = db.get_group(-1002)
+                continuous.first_message_only = False
+                db.save_group(first)
+                db.save_group(continuous)
+                db.conn.execute("ALTER TABLE group_settings DROP COLUMN layered_review_limit")
+                db.conn.execute("DROP TABLE layered_review_slots")
+                db.conn.commit()
+            with Storage(path) as db:
+                self.assertTrue(db.get_group(-1001).first_message_only)
+                self.assertFalse(db.get_group(-1002).first_message_only)
+                self.assertEqual(db.get_group(-1001).layered_review_limit, 0)
+                self.assertEqual(db.get_group(-1002).layered_review_limit, 0)
+                self.assertTrue(db.claim_layered_review(-1001, 500, 10, 3))
+
+    async def test_layered_slots_survive_restart_without_clean_verdicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "moderation.db")
+            with Storage(path) as db:
+                self.assertTrue(db.claim_layered_review(-1001, 500, 10, 3))
+                self.assertFalse(db.claim_layered_review(-1001, 500, 10, 3))
+                self.assertTrue(db.claim_layered_review(-1001, 500, 11, 3))
+            with Storage(path) as db:
+                self.assertEqual(db.get_clean_count(-1001, 500), 0)
+                self.assertTrue(db.claim_layered_review(-1001, 500, 12, 3))
+                self.assertFalse(db.claim_layered_review(-1001, 500, 13, 3))
+                self.assertTrue(db.claim_layered_review(-1001, 500, 13, 5))
+
     async def test_established_member_joke_skips_semantic_moderation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, Storage(str(Path(tmp) / "moderation.db")) as db:
             cfg = AppConfig(telegram_bot_token="t", ai_api_key="sk-test", owner_ids={999})

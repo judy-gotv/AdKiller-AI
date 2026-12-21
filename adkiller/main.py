@@ -22,6 +22,9 @@ from telegram.ext import (
 )
 
 from . import __app_name__, __app_name_cn__, __version__
+from .addons import CommunityService, cmd_raffle, cmd_shop, cmd_shopadmin, handle_community_callback
+from .appeals import APPEAL_PATTERN, handle_appeal_callback, show_appeals
+from .community_panel import PANEL_PATTERN, CommunityPanel, handle_community_panel
 from .config import AppConfig
 from .guard import GuardEngine
 from .llm import UniversalAIClient, sanitize_url_for_display
@@ -56,12 +59,15 @@ async def _post_init(app: Application) -> None:
         await app.bot.set_my_commands(
             [
                 BotCommand("start", "打开AI-智能广告杀手主控台（AI配置/运行战报/换头像）"),
+                BotCommand("appeal", "查看或申请解除群组封禁"),
             ],
             scope=BotCommandScopeAllPrivateChats(),
         )
         await app.bot.set_my_commands(
             [
                 BotCommand("spam", "回复漏网广告一键举报给管理员"),
+                BotCommand("shop", "浏览本群商城（群管开启后可用）"),
+                BotCommand("raffle", "查看免费抽奖（群管开启后可用）"),
             ],
             scope=BotCommandScopeAllGroupChats(),
         )
@@ -75,6 +81,9 @@ async def _post_init(app: Application) -> None:
                 BotCommand("sban", "回复广告一键秒封并入黑库"),
                 BotCommand("spam", "回复广告举报或直接秒封"),
                 BotCommand("start", "查看AI-智能广告杀手群内快捷指引"),
+                BotCommand("shop", "浏览本群商城"),
+                BotCommand("shopadmin", "管理商品上架及下架"),
+                BotCommand("raffle", "管理免费抽奖"),
             ],
             scope=BotCommandScopeAllChatAdministrators(),
         )
@@ -152,9 +161,12 @@ async def _post_init(app: Application) -> None:
             engine.claim_code,
         )
 
+    app.bot_data["community"].start(app.bot)
+
 
 async def _post_shutdown(app: Application) -> None:
     engine: GuardEngine = app.bot_data["engine"]
+    await app.bot_data["community"].stop()
     engine.cancel_pending_delete_tasks()
     await engine.cas.close()
     await engine.llm.close()
@@ -191,9 +203,12 @@ def main() -> None:
         .build()
     )
     app.bot_data["engine"] = engine
+    app.bot_data["community"] = CommunityService(engine)
+    app.bot_data["community_panel"] = CommunityPanel(engine, app.bot_data["community"])
 
     # Group 0: Commands & Callbacks & Membership/Service events
     app.add_handler(CommandHandler("start", cmd_start_private, filters=filters.ChatType.PRIVATE), group=0)
+    app.add_handler(CommandHandler("appeal", show_appeals, filters=filters.ChatType.PRIVATE), group=0)
     app.add_handler(CommandHandler("start", cmd_start_group, filters=filters.ChatType.GROUPS), group=0)
     app.add_handler(CommandHandler("claim", cmd_claim, filters=filters.ChatType.PRIVATE), group=0)
     app.add_handler(
@@ -205,7 +220,7 @@ def main() -> None:
     )
     app.add_handler(
         MessageHandler(
-            filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,
+            filters.ChatType.GROUPS & (filters.TEXT | (filters.PHOTO & filters.REPLY)) & ~filters.COMMAND,
             handle_group_admin_input,
         ),
         group=0,
@@ -217,6 +232,15 @@ def main() -> None:
     app.add_handler(CommandHandler("untrust", cmd_untrust), group=0)
     app.add_handler(CommandHandler("sban", cmd_sban), group=0)
     app.add_handler(CommandHandler(["spam", "report"], cmd_report_spam), group=0)
+    app.add_handler(CommandHandler("shop", cmd_shop, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("shopadmin", cmd_shopadmin, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("raffle", cmd_raffle, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(
+        CallbackQueryHandler(handle_community_callback, pattern=r"^(?:raffle:join|shop:page):[0-9]{1,19}$"),
+        group=0,
+    )
+    app.add_handler(CallbackQueryHandler(handle_community_panel, pattern=PANEL_PATTERN), group=0)
+    app.add_handler(CallbackQueryHandler(handle_appeal_callback, pattern=APPEAL_PATTERN), group=0)
     app.add_handler(CallbackQueryHandler(handle_callback), group=0)
     app.add_handler(ChatMemberHandler(engine.handle_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER), group=0)
     app.add_handler(ChatMemberHandler(engine.handle_chat_member, ChatMemberHandler.CHAT_MEMBER), group=0)

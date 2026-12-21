@@ -18,6 +18,7 @@ from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from .appeals import eligible, link as appeal_link, record_ban
 from .branding import DEFAULT_AVATAR_PATH
 from .captcha import MUTE_PERMS, SimpleCaptchaManager
 from .cas import CASChecker
@@ -788,7 +789,10 @@ class GuardEngine:
         force_when_dry_run: bool = False,
     ) -> Optional[int]:
         """Send customizable ban notice in group chat and schedule persistent auto-delete if configured."""
-        if not gs.announce_in_group or (gs.dry_run and not force_when_dry_run):
+        if gs.dry_run and not force_when_dry_run:
+            return None
+        token = await record_ban(self, bot, gs, actor_id, display_name, reason)
+        if not gs.announce_in_group:
             return None
         text = render_ban_announcement(
             gs,
@@ -798,7 +802,11 @@ class GuardEngine:
             duration=duration,
         )
         try:
-            sent = await bot.send_message(chat_id, text)
+            username = getattr(bot, "username", None)
+            if token and isinstance(username, str) and username:
+                sent = await bot.send_message(chat_id, text, reply_markup=appeal_link(username, token))
+            else:
+                sent = await bot.send_message(chat_id, text)
         except TelegramError:
             return None
         sent_mid = getattr(sent, "message_id", None)
@@ -1425,6 +1433,25 @@ class GuardEngine:
 
     async def resolve_log_chat(self, bot: Any, gs: GroupSettings) -> Optional[int]:
         """Resolve audit log destination; revokes DM binding ONLY on confirmed demotion (not transient errors)."""
+        settings = self.storage.moderation
+        if not settings.enabled(gs.chat_id, "dm_log"):
+            return None
+        if settings.enabled(gs.chat_id, "strict_log"):
+            destination = gs.log_chat_id
+            if not destination:
+                return None
+            try:
+                member = await bot.get_chat_member(gs.chat_id, destination)
+            except TelegramError:
+                return None
+            current = self.get_group_settings(gs.chat_id)
+            if current.log_chat_id != destination or not settings.enabled(gs.chat_id, "dm_log"):
+                return None
+            if eligible(member):
+                return destination
+            current.log_chat_id = None
+            self.storage.save_group(current)
+            return None
         if gs.log_chat_id:
             # Positive chat ID = private DM user; verify they are still an authorized admin or owner
             if gs.log_chat_id > 0 and not self.is_owner(gs.log_chat_id):
@@ -1672,7 +1699,9 @@ class GuardEngine:
                     fb[1].discard(user.id)
             if user and old_st in admin_statuses and not new_rights.satisfies(require_restrict=True):
                 gs = self.get_group_settings(cm.chat.id, cm.chat.title or "")
-                if gs.log_chat_id == user.id and not self.is_owner(user.id):
+                if gs.log_chat_id == user.id and (
+                    not self.is_owner(user.id) or self.storage.moderation.enabled(cm.chat.id, "strict_log")
+                ):
                     gs.log_chat_id = None
                     self.storage.save_group(gs)
                     logger.info(
@@ -1897,10 +1926,13 @@ class GuardEngine:
             else 0
         )
 
+        ordinary_member = bool(user and not msg.sender_chat and not is_linked_channel)
+        layered_member = bool(gs.layered_review_limit and ordinary_member)
+        # Layered mode keeps external channel identities on the existing first-message policy.
         first_message_only = bool(
-            gs.first_message_only
-            and (is_channel_speaker or (user and not msg.sender_chat and not is_linked_channel))
-        )
+            (gs.first_message_only and (ordinary_member or is_channel_speaker))
+            or (gs.layered_review_limit and is_channel_speaker)
+        ) and not layered_member
         review_message = not first_message_only
         if first_message_only and not is_edited and clean_count == 0:
             review_message = self.storage.claim_first_message_review(msg.chat.id, actor_id)
@@ -2060,6 +2092,17 @@ class GuardEngine:
                 )
                 return
 
+        if layered_member:
+            starter_message = not is_edited and self.storage.claim_layered_review(
+                msg.chat.id, actor_id, msg.message_id, gs.layered_review_limit
+            )
+            # Edits do not consume a slot; an edit that adds a link or attachment still qualifies.
+            review_message = starter_message or bool(
+                xray.plain_urls or xray.hidden_links or xray.inline_buttons or xray.via_bot
+                or xray.external_reply or xray.forward_from or xray.special_payload
+                or xray.media_type or xray.poll_info or xray.obfuscation_flags
+            )
+
         if not review_message:
             self.record_clean_context(msg)
             return
@@ -2074,7 +2117,7 @@ class GuardEngine:
 
         # 2a. Per-chat verified PURE-CONTENT spam cache hit (never populated by profile/history-contaminated verdicts;
         #     when exempt_reply_cache is enabled, replies to any message — including stickers/media — skip shared cache)
-        allow_cache = not (first_message_only or is_channel_speaker) and (
+        allow_cache = not (first_message_only or layered_member or is_channel_speaker) and (
             xray.allow_shared_cache() or not gs.exempt_reply_cache
         )
         cached_hit = (
@@ -2113,6 +2156,7 @@ class GuardEngine:
         )
         if (
             not first_message_only
+            and not layered_member
             and not is_swarm
             and not is_max_risk
             and prev_flagged_actor is None
@@ -2562,7 +2606,7 @@ class GuardEngine:
                     )
 
             # Only announce a ban in group if the ban API call actually succeeded!
-            if gs.announce_in_group and action == "ban" and ban_ok:
+            if action == "ban" and ban_ok:
                 await self.announce_ban_in_group(
                     bot,
                     chat.id,

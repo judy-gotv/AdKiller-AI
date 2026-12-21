@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 from .updater import request_update
 
 from . import __app_name__, __app_name_cn__, __version__
+from .appeals import find_admin, show_appeals
 from .branding import (
     DEFAULT_AVATAR_PATH,
     DEFAULT_BOT_DESC,
@@ -51,7 +52,7 @@ from .llm import (
     validate_api_key,
     validate_model_name,
 )
-from .storage import GroupSettings
+from .storage import GroupSettings, LAYERED_REVIEW_LIMITS
 from .xray import (
     analyze_profile_risk,
     extract_image_data_url,
@@ -407,7 +408,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
     elif gs.dry_run:
         mode_str = "👀 观察模式（只告警不封禁）"
     else:
-        mode_str = "🛡 全自动秒封"
+        mode_str = "🛡 全自动封禁并踢出"
 
     if not engine.llm.is_configured:
         model_line = (
@@ -429,7 +430,15 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
     raid_rem = int(max(0, gs.antiraid_until - now) // 60)
     raid_btn = f"🚨 反炸群：剩余{raid_rem}分（点关）" if raid_rem > 0 else "🚨 一键反炸群 (1h)"
 
-    log_status = f"已绑定 ({gs.log_chat_id})" if gs.log_chat_id else "默认发给超级管理员"
+    settings = engine.storage.moderation
+    if not settings.enabled(gs.chat_id, "dm_log"):
+        log_status = "私聊推送已关闭"
+    elif gs.log_chat_id:
+        log_status = f"已绑定 ({gs.log_chat_id})"
+    elif settings.enabled(gs.chat_id, "strict_log"):
+        log_status = "未绑定有效接收人"
+    else:
+        log_status = "默认发给超级管理员"
     topic_line = gs.group_topic or "未设置（默认通用反垃圾规则）"
 
     tok_line = (
@@ -458,7 +467,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
         [
             [
                 InlineKeyboardButton(
-                    f"🛡 模式：{'暂停' if not gs.enabled else ('观察' if gs.dry_run else '全自动封禁')}",
+                    f"🛡 模式：{'暂停' if not gs.enabled else ('观察' if gs.dry_run else '全自动封禁并踢出')}",
                     callback_data=f"cfg:mode:{cid}",
                 ),
                 InlineKeyboardButton(
@@ -538,10 +547,30 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             ],
             [
                 InlineKeyboardButton(
-                    "📬 绑定日志到我私聊",
-                    callback_data=f"cfg:bindlog:{cid}",
+                    f"🛒 群商城：{'开' if engine.storage.addons.enabled(cid, 'shop') else '关'}",
+                    callback_data=f"cfg:community_shop:{cid}",
+                ),
+                InlineKeyboardButton(
+                    f"🎁 免费抽奖：{'开' if engine.storage.addons.enabled(cid, 'raffle') else '关'}",
+                    callback_data=f"cfg:community_raffle:{cid}",
+                ),
+            ],
+            [
+                InlineKeyboardButton("🛒 商城管理 ▸", callback_data=f"cfg:shop_panel:{cid}"),
+                InlineKeyboardButton("🎛 抽奖设置 ▸", callback_data=f"cfg:raffle_panel:{cid}"),
+            ],
+            [
+                InlineKeyboardButton(
+                    "📬 私聊日志设置 ▸",
+                    callback_data=f"cfg:log_menu:{cid}",
                 ),
                 InlineKeyboardButton("🔄 重新探测多模态", callback_data=f"cfg:reprobe:{cid}"),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'}",
+                    callback_data=f"cfg:appeal_toggle:{cid}",
+                ),
             ],
             [
                 InlineKeyboardButton("🗑 关闭面板", callback_data=f"cfg:close:{cid}"),
@@ -551,11 +580,66 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
     return text, keyboard
 
 
+def build_log_view(engine: GuardEngine, gs: GroupSettings, notice: str = ""):
+    cid = gs.chat_id
+    settings = engine.storage.moderation
+    enabled = settings.enabled(cid, "dm_log")
+    recipient = (
+        f"管理员 ID：{gs.log_chat_id}" if gs.log_chat_id else
+        ("未配置有效接收人" if settings.enabled(cid, "strict_log") else "默认超级管理员")
+    )
+    text = (
+        f"📬 私聊日志设置 · {gs.chat_title or cid}\n"
+        f"日志推送：{'开启' if enabled else '关闭'}\n接收方：{recipient}\n\n"
+        "支持指定本群有封禁权限的管理员；对方须先私聊机器人发送 /start。"
+        "关闭推送不清除绑定或本地记录，也不关闭单独开启的解封申诉。"
+    )
+    if notice:
+        text += f"\n\n{notice}"
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"私聊日志：{'关闭' if enabled else '开启'}", callback_data=f"cfg:log_toggle:{cid}")],
+        [InlineKeyboardButton("绑定到我", callback_data=f"cfg:bindlog:{cid}"),
+         InlineKeyboardButton("指定管理员", callback_data=f"cfg:log_assign:{cid}")],
+        [InlineKeyboardButton("恢复默认接收方", callback_data=f"cfg:log_default:{cid}")],
+        [InlineKeyboardButton("⬅️ 返回管理面板", callback_data=f"cfg:open:{cid}")],
+    ])
+
+
+async def _bind_audit_recipient(engine: GuardEngine, bot, gs: GroupSettings, typed: str) -> str:
+    try:
+        recipient = await find_admin(bot, gs.chat_id, typed)
+    except TelegramError:
+        return "⚠️ 无法核验本群管理员，请重试。"
+    if not recipient:
+        return "⚠️ 未找到有封禁权限的本群管理员。请输入准确的 @用户名或数字 ID。"
+    try:
+        await bot.send_message(
+            recipient.id, f"你已被选为「{gs.chat_title or gs.chat_id}」的审计日志接收管理员。"
+        )
+    except TelegramError:
+        return "⚠️ 无法发私聊。请让该管理员先私聊机器人发送 /start；原绑定未改。"
+    current = engine.get_group_settings(gs.chat_id)
+    current.log_chat_id = recipient.id
+    engine.storage.save_group(current)
+    engine.storage.moderation.set_enabled(gs.chat_id, "strict_log", True)
+    return f"✅ 已绑定管理员 ID {recipient.id}。"
+
+
+def _review_scope_label(gs: GroupSettings) -> str:
+    if gs.layered_review_limit:
+        return f"分层审核（前 {gs.layered_review_limit} 条 + 风险信号）"
+    return "仅审首条" if gs.first_message_only else "持续审核"
+
+
 def build_exempts_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, InlineKeyboardMarkup]:
     """Build per-group interactive GUI subpanel for all moderation exemptions & bypass rules."""
     cid = gs.chat_id
     ext_label = _EXT_CH_LABELS.get(gs.external_channel_mode, "正常审核")
-    review_scope = "仅审首条" if gs.first_message_only else "持续审核"
+    review_scope = _review_scope_label(gs)
+    layered_note = (
+        "   分层模式下，风险信号包括链接、转发和媒体等；外部频道仍仅审首条。\n"
+        if gs.layered_review_limit else ""
+    )
 
     def _onoff(flag: bool, on_txt: str = "✅ 豁免", off_txt: str = "⬜ 照常审核") -> str:
         return on_txt if flag else off_txt
@@ -571,6 +655,7 @@ def build_exempts_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inl
         f"• 👑 全局超管免检：{_onoff(gs.exempt_owners, '✅ 跨群免检', '⬜ 关闭（按群管理判定）')}\n"
         f"• 📣 外部频道马甲：{ext_label}\n"
         f"• 👤 成员与频道语义审核：{review_scope}（后续仍检查刷屏和危险文件）\n"
+        f"{layered_note}"
         f"• 👴 持续审核时老群友短句免AI：{_onoff(gs.exempt_veteran_short, '✅ 开启', '⬜ 关闭')}\n"
         f"• 💬 回复免缓存秒封：{_onoff(gs.exempt_reply_cache, '✅ 开启（逐人复核）', '⬜ 关闭（允许缓存秒封）')}\n"
         f"• 🛡 查管理超时防误删：{_onoff(gs.admin_cache_fallback, '✅ 开启（30分钟兜底）', '⬜ 关闭（严格实时）')}\n"
@@ -615,6 +700,12 @@ def build_exempts_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inl
                     callback_data=f"cfg:ex_first_msg:{cid}",
                 ),
             ],
+            *([[
+                InlineKeyboardButton(
+                    f"🔢 初审条数：{gs.layered_review_limit}",
+                    callback_data=f"cfg:ex_layer_limit:{cid}",
+                ),
+            ]] if gs.layered_review_limit else []),
             [
                 InlineKeyboardButton(
                     f"👴 老群友短句免AI：{'开' if gs.exempt_veteran_short else '关'}",
@@ -732,6 +823,13 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if not msg or not user:
         return
 
+    args = getattr(context, "args", None) or []
+    if len(args) == 1 and args[0].startswith("appeal_"):
+        token = args[0].removeprefix("appeal_")
+        if len(token) == 16 and all(ch in "0123456789abcdef" for ch in token):
+            await show_appeals(update, context, token=token)
+            return
+
     # Non-owners (including before owner is bound): rate-limited minimal 2-line reply.
     # Reveals ZERO internal state (no model name, no vision status, no unbound/claim hint).
     if not engine.is_owner(user.id):
@@ -739,7 +837,8 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return
         await msg.reply_text(
             f"🛡 {__app_name_cn__}\n"
-            f"你的用户 ID：{user.id}"
+            f"你的用户 ID：{user.id}\n"
+            "被封禁的群友可用 /appeal 查看可申请复核的记录。"
         )
         return
 
@@ -831,7 +930,9 @@ async def _process_admin_config_input(
     )
 
     notice = ""
-    if pending.field_name == "announce_template":
+    if pending.field_name == "audit_recipient":
+        notice = await _bind_audit_recipient(engine, context.bot, gs, raw_text)
+    elif pending.field_name == "announce_template":
         if raw_text.lower() in {"默认", "恢复默认", "reset", "default"}:
             gs.announce_template = ""
             engine.storage.save_group(gs)
@@ -874,7 +975,9 @@ async def _process_admin_config_input(
     else:
         return True
 
-    text, markup = build_announce_view(engine, gs, notice=notice)
+    gs = engine.get_group_settings(target_cid)
+    view = build_log_view if pending.field_name == "audit_recipient" else build_announce_view
+    text, markup = view(engine, gs, notice=notice)
     edited = False
     if pending.panel_msg_id and hasattr(context.bot, "edit_message_text"):
         try:
@@ -902,6 +1005,11 @@ async def handle_group_admin_input(update: Update, context: ContextTypes.DEFAULT
     if not msg or msg.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return
     engine: GuardEngine = context.application.bot_data["engine"]
+    community_panel = context.application.bot_data.get("community_panel")
+    if community_panel and await community_panel.receive(update, context):
+        return
+    if not getattr(msg, "text", None):
+        return
     if user and (msg.chat.id, user.id) in engine.pending_admin_input:
         await _process_admin_config_input(update, context)
         return
@@ -1033,6 +1141,10 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
     msg = update.message
     user = update.effective_user
     if not msg or not user or msg.chat.type != ChatType.PRIVATE:
+        return
+
+    community_panel = context.application.bot_data.get("community_panel")
+    if community_panel and await community_panel.receive(update, context):
         return
 
     field_name = engine.pop_owner_input_state(user.id) if engine.is_owner(user.id) else None
@@ -1854,6 +1966,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         try:
             await context.bot.unban_chat_member(cid, uid, only_if_banned=True)
+            engine.storage.moderation.invalidate(cid, uid)
             engine.storage.trust_user(cid, uid, f"unbanned_by_{user.id}")
             await query.answer("已解封并加入永久白名单！", show_alert=True)
             await query.edit_message_text(
@@ -2052,6 +2165,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if action == "open":
         engine.clear_admin_input_state(panel_chat_id, user.id)
         toast = "已打开面板"
+    elif action in ("shop_panel", "raffle_panel"):
+        feature = action.removesuffix("_panel")
+        await context.application.bot_data["community_panel"].open(query, context.bot, cid, feature)
+        return
+    elif action in ("community_shop", "community_raffle"):
+        feature = action.removeprefix("community_")
+        store = engine.storage.addons
+        enabled = not store.enabled(cid, feature)
+        if feature == "raffle" and not enabled:
+            store.finish_due(int(time.time()))
+        store.set_enabled(cid, feature, enabled)
+        if feature == "shop":
+            toast = "已开启商城；点「商城管理」" if enabled else "已关闭商城"
+        else:
+            toast = "已开启免费抽奖；点「抽奖设置」" if enabled else "已关闭免费抽奖并取消未结束活动"
     elif action == "mode":
         if gs.enabled and not gs.dry_run:
             gs.dry_run = True
@@ -2062,7 +2190,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         else:
             gs.enabled = True
             gs.dry_run = False
-            toast = "已切换为【全自动秒封】"
+            toast = "已切换为【全自动封禁并踢出】"
         engine.storage.save_group(gs)
     elif action == "score":
         gs.spam_score = _CYCLE_SCORE.get(gs.spam_score, 80)
@@ -2293,6 +2421,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         "ex_owners",
         "ex_extch",
         "ex_first_msg",
+        "ex_layer_limit",
         "ex_short",
         "ex_reply",
         "ex_fallback",
@@ -2316,8 +2445,24 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             gs.external_channel_mode = _CYCLE_EXT_CH.get(gs.external_channel_mode, "ai")
             toast = f"外部频道马甲策略：{_EXT_CH_LABELS[gs.external_channel_mode]}"
         elif action == "ex_first_msg":
-            gs.first_message_only = not gs.first_message_only
-            toast = f"成员与频道语义审核已切换为{'仅审首条' if gs.first_message_only else '持续审核'}"
+            if gs.layered_review_limit:
+                gs.layered_review_limit = 0
+                gs.first_message_only = False
+            elif gs.first_message_only:
+                gs.first_message_only = False
+                gs.layered_review_limit = LAYERED_REVIEW_LIMITS[0]
+            else:
+                gs.first_message_only = True
+            toast = f"语义审核已切换为：{_review_scope_label(gs)}"
+        elif action == "ex_layer_limit":
+            if not gs.layered_review_limit:
+                await query.answer("请先切换为分层审核", show_alert=True)
+                return
+            options = LAYERED_REVIEW_LIMITS
+            current = gs.layered_review_limit
+            next_index = (options.index(current) + 1) % len(options) if current in options else 0
+            gs.layered_review_limit = options[next_index]
+            toast = f"分层审核初审条数已设为 {gs.layered_review_limit}"
         elif action == "ex_short":
             gs.exempt_veteran_short = not gs.exempt_veteran_short
             toast = f"持续审核时老群友短消息免AI已{'开启' if gs.exempt_veteran_short else '关闭'}"
@@ -2335,21 +2480,50 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except TelegramError:
             pass
         return
-    elif action == "bindlog":
-        try:
-            await context.bot.send_message(
-                user.id,
-                f"🛡 已成功将群组「{gs.chat_title or cid}」的封禁与举报审计日志绑定到你的私聊！",
-            )
-            gs.log_chat_id = user.id
+    elif action == "appeal_toggle":
+        store = engine.storage.moderation
+        enabled = not store.enabled(cid, "appeal")
+        store.set_enabled(cid, "appeal", enabled)
+        toast = "已开启：被封禁成员可申请管理员复核" if enabled else "已关闭解封申诉"
+    elif action in ("log_menu", "log_toggle", "log_default", "bindlog", "log_assign"):
+        store = engine.storage.moderation
+        notice = ""
+        if action == "log_toggle":
+            store.set_enabled(cid, "dm_log", not store.enabled(cid, "dm_log"))
+        elif action == "log_default":
+            gs.log_chat_id = None
             engine.storage.save_group(gs)
-            toast = "已绑定审计日志到你的私聊！"
-        except TelegramError:
-            await query.answer(
-                "请先点开我的私聊发送一次 /start，再回来点此按钮绑定！",
-                show_alert=True,
-            )
+            store.set_enabled(cid, "strict_log", False)
+            notice = "已恢复默认接收方。"
+        elif action == "bindlog":
+            notice = await _bind_audit_recipient(engine, context.bot, gs, str(user.id))
+        elif action == "log_assign":
+            # Use the clicking admin's private chat, so usernames/IDs aren't collected from unrelated group messages.
+            try:
+                sent_dm = await context.bot.send_message(
+                    user.id, f"📬 为「{gs.chat_title or cid}」指定日志接收人："
+                    "请发送本群有封禁权限的管理员 @用户名或数字 ID。",
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton("取消输入", callback_data=f"cfg:log_menu:{cid}")
+                    ]]),
+                )
+            except TelegramError:
+                await query.answer("请先私聊机器人发送 /start，再回来指定管理员。", show_alert=True)
+                return
+            engine.clear_owner_input_state(user.id)
+            engine.set_admin_input_state(user.id, user.id, cid, "audit_recipient", sent_dm.message_id)
+            await query.answer("已在私聊里打开输入框。", show_alert=True)
             return
+        if action == "log_menu":
+            engine.clear_admin_input_state(panel_chat_id, user.id)
+        await query.answer("已更新日志设置" if action != "log_menu" else "已打开日志设置")
+        latest = engine.get_group_settings(cid)
+        text, markup = build_log_view(engine, latest, notice)
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except TelegramError:
+            pass
+        return
     elif action == "reprobe":
         await query.answer("正在重新探测模型多模态能力，请稍候...")
         report = await engine.llm.probe_capabilities()
