@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.0</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.1</h1>
 
 <p align="center">
   <strong>开源自托管、全模型通用、傻瓜式管理的 Telegram AI 反广告守卫</strong><br/>
@@ -159,6 +159,16 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 | `/spam` 或 `/report` | 群内回复消息 | 群友举报漏网广告至管理员私聊一键处决（管理员使用直接秒封） |
 | `/trust` / `/untrust` | 群内回复消息 | 加入/移出本群永久白名单 |
 | `/sban` | 群内回复消息 | 管理员一键秒封、清空历史并写入重复广告黑库 |
+
+## 📦 GitHub Actions 多架构镜像
+
+GitHub Actions 在向 `main` 推送或提出 PR 时跑测试；推送与程序版本一致的 `vX.Y.Z` 标签后，构建并发布一份同时支持 `linux/amd64` 和 `linux/arm64` 的 GHCR 镜像，再检查远端镜像清单。不会自动更改已经运行的 Bot。
+
+```bash
+docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.1
+```
+
+如果 GHCR 软件包设为私有，需用有读取权限的 GitHub 账号登录 GHCR 后再拉取。原有 Docker Compose 源码构建和一键更新方式保持不变。
 
 ## 📝 自动封禁、解封申诉与私聊日志
 
