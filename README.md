@@ -168,6 +168,8 @@ GitHub Actions 在向 `main` 推送或提出 PR 时跑测试；推送与程序�
 docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.1
 ```
 
+如果标签构建未自动触发，可在 GitHub Actions 的 **Multi-arch container → Run workflow** 中选择 `main`，输入已有的发布标签（例如 `v0.2.1`）。工作流会检出标签指向的源码，校验版本后发布，无需重打标签。
+
 如果 GHCR 软件包设为私有，需用有读取权限的 GitHub 账号登录 GHCR 后再拉取。原有 Docker Compose 源码构建和一键更新方式保持不变。
 
 ## 📝 自动封禁、解封申诉与私聊日志
