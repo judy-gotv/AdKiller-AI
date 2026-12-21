@@ -90,6 +90,7 @@ class WorkbenchStore:
                 chat_id INTEGER NOT NULL, mid INTEGER NOT NULL, uid INTEGER NOT NULL,
                 fingerprint TEXT, version INTEGER NOT NULL, posted INTEGER NOT NULL,
                 confirmed INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+                evidence_preview TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(chat_id, mid)
             );
             CREATE INDEX IF NOT EXISTS wb_seen_fingerprint ON wb_seen(chat_id, fingerprint, posted);
@@ -110,6 +111,9 @@ class WorkbenchStore:
                 PRIMARY KEY(chat_id, log_id)
             );
         """)
+        if "evidence_preview" not in {row[1] for row in conn.execute("PRAGMA table_info(wb_seen)")}:
+            with conn:
+                conn.execute("ALTER TABLE wb_seen ADD COLUMN evidence_preview TEXT NOT NULL DEFAULT ''")
 
     def prune(self, at: int):
         if at - self._pruned < 300:
@@ -222,14 +226,17 @@ class WorkbenchStore:
             return
         with self.conn:
             self.conn.execute(
-                """INSERT INTO wb_seen(chat_id,mid,uid,fingerprint,version,posted,confirmed)
-                   VALUES(?,?,?,?,?,?,?)
+                """INSERT INTO wb_seen(chat_id,mid,uid,fingerprint,version,posted,confirmed,evidence_preview)
+                   VALUES(?,?,?,?,?,?,?,?)
                    ON CONFLICT(chat_id,mid) DO UPDATE SET
                      fingerprint=excluded.fingerprint, version=excluded.version,
                      confirmed=CASE WHEN wb_seen.fingerprint IS excluded.fingerprint
-                                    THEN MAX(wb_seen.confirmed,excluded.confirmed) ELSE excluded.confirmed END
+                                    THEN MAX(wb_seen.confirmed,excluded.confirmed) ELSE excluded.confirmed END,
+                     evidence_preview=CASE WHEN excluded.confirmed=1 THEN excluded.evidence_preview
+                                          WHEN wb_seen.fingerprint IS excluded.fingerprint
+                                          THEN wb_seen.evidence_preview ELSE '' END
                    WHERE excluded.version>=wb_seen.version""",
-                (cid, mid, uid, fp, version, posted, int(spam and bool(fp))),
+                (cid, mid, uid, fp, version, posted, int(spam and bool(fp)), _preview(msg) if spam and fp else ""),
             )
             if mid % 31 == 0:
                 self.conn.execute(
@@ -243,11 +250,12 @@ class WorkbenchStore:
             return
         with self.conn:
             self.conn.execute(
-                """INSERT INTO wb_seen(chat_id,mid,uid,fingerprint,version,posted,confirmed,removed)
-                   VALUES(?,?,?,?,?,?,1,1) ON CONFLICT(chat_id,mid) DO UPDATE SET confirmed=1,removed=1
+                """INSERT INTO wb_seen(chat_id,mid,uid,fingerprint,version,posted,confirmed,removed,evidence_preview)
+                   VALUES(?,?,?,?,?,?,1,1,?) ON CONFLICT(chat_id,mid) DO UPDATE SET
+                     confirmed=1,removed=1,evidence_preview=excluded.evidence_preview
                    WHERE wb_seen.fingerprint=excluded.fingerprint""",
                 (report["chat_id"], report["mid"], report["target"], report["fingerprint"],
-                 report["created"] * 2, report["created"]),
+                 report["created"] * 2, report["created"], report["preview"]),
             )
 
     def duplicates(self, cid: int):
@@ -274,6 +282,14 @@ class WorkbenchStore:
                ORDER BY a.mid LIMIT ?""",
             (cid, source[0], now() - DUP_TTL, now() - DUP_TTL, MAX_BATCH),
         )]
+
+    def confirmed_preview(self, cid: int, fingerprint: str) -> str:
+        row = self.conn.execute(
+            """SELECT evidence_preview FROM wb_seen WHERE chat_id=? AND fingerprint=? AND confirmed=1
+                   AND posted>=? AND evidence_preview<>'' ORDER BY posted DESC LIMIT 1""",
+            (cid, fingerprint, now() - DUP_TTL),
+        ).fetchone()
+        return row["evidence_preview"] if row else ""
 
     def match_copy(self, cid: int, item: dict) -> bool:
         return self.conn.execute(

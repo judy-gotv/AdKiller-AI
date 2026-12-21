@@ -261,6 +261,9 @@ class Workbench:
         text = f"👥 双人审批 · {ACTIONS[kind]}\n发起管理员：{r['proposer']}\n"
         if kind == "ban":
             text += "执行封禁时，Telegram 可能同时撤回该成员先前的消息。\n"
+        if kind == "clean" and payload:
+            preview = self.store.confirmed_preview(cid, payload[0]["fingerprint"])
+            text += f"已确认广告的摘要：{preview or '存档已失效，请核对原消息。'}\n"
         buttons = []
         if kind == "reset":
             text += (f"群主题：{payload['group_topic'] or '（空）'} → （空）\n"

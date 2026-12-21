@@ -205,7 +205,10 @@ class WorkbenchTests(unittest.IsolatedAsyncioTestCase):
         change = FakeMessage(CID, 52, 25, text)
         for msg in (keep, change):
             await observe_workbench_message(Obj(effective_message=msg), self.context)
-        await self.click(11, "copies", 51)
+        preview = await self.click(11, "copies", 51)
+        self.assertIn(text, preview.edits[0][0])
+        # Only a confirmed entry retains a context preview; ordinary matched text is not stored raw.
+        self.assertEqual(self.db.conn.execute("SELECT evidence_preview FROM wb_seen WHERE mid=51").fetchone()[0], "")
         token = self.db.conn.execute("SELECT token FROM wb_batches").fetchone()[0]
         await self.click(11, "request", token)
         await self.click(11, "approve", token)
