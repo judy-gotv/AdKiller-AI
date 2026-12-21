@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import sqlite3
 import time
 from typing import Optional
 
@@ -146,6 +147,7 @@ def build_start_dashboard(
             InlineKeyboardButton(join_btn_label, callback_data="aiconf:toggle_join_guard"),
         ],
     ]
+    buttons.append([InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")])
     for gs in groups_all[:8]:
         buttons.append(
             [
@@ -406,7 +408,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
     if not gs.enabled:
         mode_str = "⏸ 已暂停"
     elif gs.dry_run:
-        mode_str = "👀 观察模式（只告警不封禁）"
+        mode_str = "👀 试运行（只记录，不执行处罚）"
     else:
         mode_str = "🛡 全自动封禁并踢出"
 
@@ -571,6 +573,17 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
                     f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'}",
                     callback_data=f"cfg:appeal_toggle:{cid}",
                 ),
+            ],
+            [
+                InlineKeyboardButton("🧪 审核与风控 ▸", callback_data=f"mv22:{cid}:home"),
+                InlineKeyboardButton("📋 审核 / 申诉工作台 ▸", callback_data=f"wb:home:{cid}"),
+            ],
+            [
+                InlineKeyboardButton("🎪 群运营 ▸", callback_data=f"ce:admin:{cid}"),
+                InlineKeyboardButton("📦 开奖 / 发放任务 ▸", callback_data=f"jobs:home:{cid}"),
+            ],
+            [
+                InlineKeyboardButton("🛠 模板、自检与试点 ▸", callback_data=f"ox:home:{cid}"),
             ],
             [
                 InlineKeyboardButton("🗑 关闭面板", callback_data=f"cfg:close:{cid}"),
@@ -824,6 +837,21 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     args = getattr(context, "args", None) or []
+    if len(args) == 1 and args[0].startswith("shop_"):
+        from .shop_panel import shop_start
+
+        if await shop_start(update, context):
+            return
+    if len(args) == 1 and args[0].startswith("mv22_"):
+        from .moderation_v22 import handle_start
+
+        if await handle_start(update, context):
+            return
+    if len(args) == 1 and args[0].startswith("ops_"):
+        from .ops_v22 import ops_v22_start
+
+        if await ops_v22_start(update, context):
+            return
     if len(args) == 1 and args[0].startswith("appeal_"):
         token = args[0].removeprefix("appeal_")
         if len(token) == 16 and all(ch in "0123456789abcdef" for ch in token):
@@ -838,7 +866,10 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await msg.reply_text(
             f"🛡 {__app_name_cn__}\n"
             f"你的用户 ID：{user.id}\n"
-            "被封禁的群友可用 /appeal 查看可申请复核的记录。"
+            "可用 /mystatus 查看自己的处罚状态，或用 /appeal 申请复核。",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")]]
+            ) if context.application.bot_data.get("workbench") else None,
         )
         return
 
@@ -998,6 +1029,24 @@ async def _process_admin_config_input(
     return True
 
 
+async def _receive_extension_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    engine = context.application.bot_data["engine"]
+    extensions = getattr(engine, "community_extensions", None)
+    if extensions and await extensions.receive(update, context):
+        return True
+    if getattr(engine, "ops_v22", None):
+        from .ops_v22 import ops_v22_input
+
+        if await ops_v22_input(update, context):
+            return True
+    if getattr(engine, "mod_v22", None):
+        from .moderation_v22 import consume_panel_input
+
+        if await consume_panel_input(update, context):
+            return True
+    return False
+
+
 async def handle_group_admin_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Group-chat O(1) handler for guided admin GUI text input (supports anonymous admins too!)."""
     msg = update.message
@@ -1007,6 +1056,8 @@ async def handle_group_admin_input(update: Update, context: ContextTypes.DEFAULT
     engine: GuardEngine = context.application.bot_data["engine"]
     community_panel = context.application.bot_data.get("community_panel")
     if community_panel and await community_panel.receive(update, context):
+        return
+    if await _receive_extension_input(update, context):
         return
     if not getattr(msg, "text", None):
         return
@@ -1145,6 +1196,8 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
 
     community_panel = context.application.bot_data.get("community_panel")
     if community_panel and await community_panel.receive(update, context):
+        return
+    if await _receive_extension_input(update, context):
         return
 
     field_name = engine.pop_owner_input_state(user.id) if engine.is_owner(user.id) else None
@@ -1366,6 +1419,21 @@ async def cmd_antiraid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     asyncio.create_task(_delete_later(context.bot, msg.chat.id, sent.message_id, 20))
 
 
+def _record_manual_penalty(engine: GuardEngine, chat_id: int, user_id: int,
+                           kind: str, *, reason: str | None = None) -> None:
+    ledger = getattr(engine.storage, "workbench", None)
+    if ledger is None:
+        return
+    try:
+        if reason is None:
+            ledger.clear_penalty(chat_id, user_id, kind)
+        else:
+            ledger.record_penalty(chat_id, user_id, kind, 0, reason)
+    except sqlite3.Error:
+        # Telegram already performed the action; don't claim it failed.
+        logger.exception("未能更新处罚状态台账")
+
+
 async def cmd_report_spam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Community /spam or /report command: forwards snapshot to admin DM with 1-click ban."""
     engine: GuardEngine = context.application.bot_data["engine"]
@@ -1391,8 +1459,15 @@ async def cmd_report_spam(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if not user or getattr(msg, "sender_chat", None):
         return
+    if context.application.bot_data.get("workbench"):
+        from .moderation_workbench import cmd_member_report
+        from .ops_v22 import pilot_enabled
 
-    # Only handle pure /spam or /report replies cleanly (if extra spam text attached, let group 1 audit it!)
+        if pilot_enabled(engine, msg.chat.id, "workbench"):
+            await cmd_member_report(update, context)
+            return
+
+    # Only handle pure /spam command replies cleanly (if extra spam text attached, let group 1 audit it!)
     if context.args:
         return
 
@@ -1578,6 +1653,7 @@ async def cmd_sban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             target_id = target.sender_chat.id
         elif target.from_user:
             await context.bot.ban_chat_member(msg.chat.id, target.from_user.id, revoke_messages=True)
+            _record_manual_penalty(engine, msg.chat.id, target.from_user.id, "ban", reason="管理员手动封禁")
             engine.storage.untrust_user(msg.chat.id, target.from_user.id)
             uname = f" (@{target.from_user.username})" if getattr(target.from_user, "username", None) else ""
             target_label = f"{target.from_user.full_name}{uname}"
@@ -1657,6 +1733,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 context.bot, cid, target_uid, user.id, choice
             )
             await query.answer(feedback, show_alert=not ok)
+            extensions = getattr(engine, "community_extensions", None)
+            chat = getattr(query.message, "chat", None)
+            if (ok and extensions and chat and chat.id == cid
+                    and engine.automatic_enforcement_allowed(cid)):
+                await extensions.on_join(context.bot, chat, user)
         return
 
     if data == "noop_confirm":
@@ -1966,6 +2047,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         try:
             await context.bot.unban_chat_member(cid, uid, only_if_banned=True)
+            _record_manual_penalty(engine, cid, uid, "ban")
             engine.storage.moderation.invalidate(cid, uid)
             engine.storage.trust_user(cid, uid, f"unbanned_by_{user.id}")
             await query.answer("已解封并加入永久白名单！", show_alert=True)
@@ -1993,6 +2075,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         try:
             await context.bot.ban_chat_member(cid, uid, revoke_messages=True)
+            _record_manual_penalty(engine, cid, uid, "ban", reason="管理员复核封禁")
             engine.storage.inc_metric(cid, "bans")
             gs = engine.get_group_settings(cid)
             await engine.announce_ban_in_group(
@@ -2074,6 +2157,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass
         try:
             await context.bot.restrict_chat_member(cid, uid, permissions=perms)
+            _record_manual_penalty(engine, cid, uid, "mute")
             engine.storage.trust_user(cid, uid, f"unmuted_by_{user.id}")
             await query.answer("已解除禁言并加入白名单！", show_alert=True)
             await query.edit_message_text(
@@ -2104,6 +2188,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass
         try:
             await context.bot.ban_chat_member(cid, uid, revoke_messages=True)
+            _record_manual_penalty(engine, cid, uid, "ban", reason="管理员复核封禁")
             engine.storage.inc_metric(cid, "bans")
             gs = engine.get_group_settings(cid)
             await engine.announce_ban_in_group(
@@ -2183,7 +2268,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     elif action == "mode":
         if gs.enabled and not gs.dry_run:
             gs.dry_run = True
-            toast = "已切换为【观察模式】（只发日志不封禁）"
+            toast = "已切换为【试运行】（仅记录拟执行操作）"
         elif gs.enabled and gs.dry_run:
             gs.enabled = False
             toast = "已【暂停】本群拦截"

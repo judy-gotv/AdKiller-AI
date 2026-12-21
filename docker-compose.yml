@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      ADKILLER_CONTAINER: "1"
     volumes:
       - ./data:/app/data
     logging:

@@ -832,6 +832,8 @@ class Storage:
         "anti_flood_review",
         "anti_flood_repeat",
         "channel_review",
+        "tier_warning",
+        "join_raid",
     )
     _AI_TRIGGERS = ("ai_text", "ai_vision", "edited_ai", "gray_zone", "ai_suspect")
 

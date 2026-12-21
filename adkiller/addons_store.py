@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
+import time
+
+from .shop_store import ShopStore
 
 
 class AddonStore:
@@ -56,6 +59,8 @@ class AddonStore:
                 if name not in columns:
                     conn.execute(f"ALTER TABLE community_raffles ADD COLUMN {name} {ddl}")
 
+        self.shop = ShopStore(conn)
+
     def enabled(self, chat_id: int, feature: str) -> bool:
         row = self.conn.execute(
             "SELECT enabled FROM community_flags WHERE chat_id=? AND feature=?", (chat_id, feature)
@@ -82,18 +87,29 @@ class AddonStore:
             )
             return result.lastrowid if result.rowcount else None
 
-    def remove_product(self, chat_id: int, product_id: int) -> bool:
+    def remove_product(self, chat_id: int, product_id: int, *, managed: bool = False) -> bool:
         with self.conn:
+            if not managed and self.shop.managed(chat_id, product_id):
+                return False
             result = self.conn.execute(
                 "DELETE FROM community_products WHERE chat_id=? AND id=?", (chat_id, product_id)
             )
-            return result.rowcount == 1
+            if result.rowcount == 1:
+                self.conn.execute("""UPDATE shop_stock_alerts SET state='cancelled' WHERE chat_id=?
+                    AND sku_id IN (SELECT id FROM shop_skus WHERE product_id=?)
+                    AND state IN ('active','queued')""", (chat_id, product_id))
+                return True
+            return False
 
     def products(self, chat_id: int, offset: int = 0) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM community_products WHERE chat_id=? ORDER BY id LIMIT 11 OFFSET ?",
             (chat_id, offset),
         ).fetchall()
+
+    def legacy_products(self, chat_id: int, offset: int = 0) -> list[sqlite3.Row]:
+        rows = self.shop.public_products(chat_id, int(time.time()), offset, external_only=True)
+        return rows
 
     def product(self, chat_id: int, product_id: int) -> sqlite3.Row | None:
         return self.conn.execute(

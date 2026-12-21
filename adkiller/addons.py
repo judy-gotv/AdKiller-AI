@@ -1,4 +1,4 @@
-"""Optional free raffles and an external-link catalog. No payments or checkout."""
+"""Optional free raffles and a shop with external links or free fulfillment."""
 
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from urllib.parse import urlsplit
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
+
+from .job_panel import RaffleJobs
+from .shop_panel import ShopPanel, _flag, shop_link, tick_shop
 
 logger = logging.getLogger("adkiller")
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
@@ -59,15 +62,27 @@ def _accept(engine, msg) -> None:
     engine.mark_command_handled(msg.chat.id, msg.message_id)
 
 
-def _catalog(store, chat_id: int, page: int):
-    products = store.products(chat_id, (page - 1) * 10)
+def _catalog(store, chat_id: int, page: int, *, username=None, expanded=False):
+    products = store.shop.public_products(chat_id, int(time.time()), (page - 1) * 10)
+    if not expanded:
+        # Keep old catalogs independent of pilot enrollment, but never expose an internal-only draft.
+        products = store.legacy_products(chat_id, (page - 1) * 10)
     if not products:
         return "🛒 暂无商品。" if page == 1 else "🛒 这一页没有商品。", None
-    lines = [f"🛒 群商城 · 第 {page} 页", "仅展示商品，购买在外部店铺完成。", ""]
+    lines = [f"🛒 群商城 · 第 {page} 页",
+             ("可在 Bot 私聊免费兑换，外部商品仍由店铺销售。" if expanded
+              else "仅展示商品，购买在外部店铺完成。"), ""]
     buttons = []
     for item in products[:10]:
         lines.append(f"#{item['id']} {item['name']}｜{item['price']}")
-        buttons.append([InlineKeyboardButton(f"购买 · {item['name'][:26]}", url=item["url"])])
+        row = []
+        if item["url"]:
+            row.append(InlineKeyboardButton(f"购买 · {item['name'][:26]}", url=item["url"]))
+        detail_url = shop_link(username, chat_id, item["id"]) if expanded else None
+        if detail_url and store.shop.skus(chat_id, item["id"]):
+            row.append(InlineKeyboardButton(f"兑换 · {item['name'][:22]}", url=detail_url))
+        if row:
+            buttons.append(row)
     nav = []
     if page > 1:
         nav.append(InlineKeyboardButton("上一页", callback_data=f"shop:page:{page-1}"))
@@ -75,6 +90,9 @@ def _catalog(store, chat_id: int, page: int):
         nav.append(InlineKeyboardButton("下一页", callback_data=f"shop:page:{page+1}"))
     if nav:
         buttons.append(nav)
+    order_url = shop_link(username, chat_id, "o") if expanded else None
+    if order_url:
+        buttons.append([InlineKeyboardButton("我的订单 · 私聊", url=order_url)])
     lines.extend(["", "用 /shop 商品编号 查看详情和图片。"])
     return "\n".join(lines), InlineKeyboardMarkup(buttons)
 
@@ -94,16 +112,28 @@ async def cmd_shop(update, context) -> None:
     service = context.application.bot_data["community"]
     if not service.allow_shop_post(msg.chat.id, detail=product_id is not None):
         return
+    expanded = _flag(engine, msg.chat.id)
+    username = getattr(context.bot, "username", None)
     if product_id is None:
-        text, keyboard = _catalog(store, msg.chat.id, 1)
+        text, keyboard = _catalog(store, msg.chat.id, 1, username=username, expanded=expanded)
         await msg.reply_text(text, reply_markup=keyboard, link_preview_options=NO_PREVIEW)
         return
-    item = store.product(msg.chat.id, product_id)
-    if not item:
+    item = store.shop.product(msg.chat.id, product_id)
+    if not item or not store.shop.visible(item, int(time.time())) or (not expanded and not item["url"]):
         await msg.reply_text("该商品不存在或已下架。")
         return
-    text = f"🛒 {item['name']}\n价格：{item['price']}\n购买在外部店铺完成。"
-    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("前往外部店铺", url=item["url"])]])
+    text = f"🛒 {item['name']}\n价格：{item['price']}"
+    buttons = []
+    if item["url"]:
+        text += "\n购买在外部店铺完成。"
+        buttons.append([InlineKeyboardButton("前往外部店铺", url=item["url"])])
+    detail_url = shop_link(username, msg.chat.id, item["id"]) if expanded else None
+    if detail_url and store.shop.skus(msg.chat.id, item["id"]):
+        buttons.append([InlineKeyboardButton("私聊查看规格和兑换", url=detail_url)])
+    if not buttons:
+        await msg.reply_text("该商品正在准备中。")
+        return
+    keyboard = InlineKeyboardMarkup(buttons)
     if item["photo"]:
         try:
             await msg.reply_photo(item["photo"], caption=text, reply_markup=keyboard)
@@ -125,6 +155,9 @@ async def cmd_shopadmin(update, context) -> None:
         return
     if len(args) == 2 and args[0] == "remove":
         product_id = _int(args[1])
+        if product_id and store.shop.managed(msg.chat.id, product_id):
+            await msg.reply_text("兑换商品请在 /config 商城管理的私聊规格面板下架。")
+            return
         removed = product_id and store.remove_product(msg.chat.id, product_id)
         await msg.reply_text("已下架（已发出的旧商城消息不会自动更新）。" if removed else "没有找到本群的该商品。")
         return
@@ -166,7 +199,10 @@ class CommunityService:
     def __init__(self, engine):
         self.engine = engine
         self.store = engine.storage.addons
-        self._worker = None
+        self.jobs = RaffleJobs(engine)
+        self.shop_panel = ShopPanel(engine)
+        self.store.shop.can_notify = lambda chat_id: self.engine.is_group_allowed(chat_id) and _flag(self.engine, chat_id)
+        self._workers: list[asyncio.Task] = []
         self._publishing = asyncio.Lock()
         self._shop_posts: dict[tuple[int, bool], float] = {}
 
@@ -182,24 +218,29 @@ class CommunityService:
         return True
 
     def start(self, bot) -> None:
-        self._worker = asyncio.create_task(self._run(bot))
+        if self._workers:
+            return
+        self._workers = [
+            asyncio.create_task(self._run(bot, self._raffle_tick, "抽奖")),
+            asyncio.create_task(self._run(bot, self._shop_tick, "商城")),
+        ]
 
     async def stop(self) -> None:
-        if self._worker:
-            self._worker.cancel()
-            try:
-                await self._worker
-            except asyncio.CancelledError:
-                pass
-            self._worker = None
+        for worker in self._workers:
+            worker.cancel()
+        await asyncio.gather(*self._workers, return_exceptions=True)
+        self._workers.clear()
 
-    async def _run(self, bot) -> None:
+    async def _run(self, bot, tick, label) -> None:
         while True:
             try:
-                await self.tick(bot)
+                await tick(bot)
             except Exception:
-                logger.exception("社区活动开奖任务出现错误")
+                logger.exception("%s后台任务出现错误", label)
             await asyncio.sleep(10)
+
+    async def _shop_tick(self, bot) -> None:
+        await tick_shop(self.engine, bot, int(time.time()))
 
     async def publish_card(self, bot, raffle_id: int) -> bool:
         async with self._publishing:
@@ -217,6 +258,8 @@ class CommunityService:
                 f"中奖名额：{row['winner_count']}，每人 1 份\n截止：{closes}\n"
                 "点按钮报名，每人一次。不用付款或购买。到期后本卡公布结果，奖品由群管理员发放。"
             )
+            if self.jobs.track_card(row["chat_id"], raffle_id):
+                text += "\n中奖后 Bot 会尝试私聊通知，仍以群内结果为准。"
             keyboard = InlineKeyboardMarkup(
                 [[InlineKeyboardButton("免费报名", callback_data=f"raffle:join:{raffle_id}")]]
             )
@@ -228,19 +271,27 @@ class CommunityService:
             return True
 
     async def tick(self, bot, now: int | None = None) -> None:
+        """Run both queues once with a shared clock (manual check or integration tests)."""
+        now = int(time.time()) if now is None else now
+        await asyncio.gather(self._raffle_tick(bot, now), tick_shop(self.engine, bot, now))
+
+    async def _raffle_tick(self, bot, now: int | None = None) -> None:
         now = int(time.time()) if now is None else now
         self.store.finish_due(now)
         for row in self.store.unpublished(now):
             if not row["message_id"] or not self.engine.is_group_allowed(row["chat_id"]):
+                self.jobs.public_result(row["id"], "failed")
                 self.store.mark_announced(row["id"])
                 continue
             text = _result_text(row)
+            status = "sent"
             try:
                 await bot.edit_message_text(
                     text=text, chat_id=row["chat_id"], message_id=row["message_id"],
                     parse_mode=ParseMode.HTML, reply_markup=None, link_preview_options=NO_PREVIEW,
                 )
             except Forbidden:
+                self.jobs.public_result(row["id"], "failed")
                 self.store.mark_announced(row["id"])
                 continue
             except BadRequest as exc:
@@ -250,12 +301,15 @@ class CommunityService:
                 elif "message to edit not found" in error or "message can't be edited" in error:
                     # Do not repeatedly send fresh messages if the group deleted its card.
                     logger.warning("抽奖 %s 的原卡片不可编辑，结果仍保存在数据库", row["id"])
+                    status = "failed"
                 else:
                     logger.warning("抽奖 %s 公布失败（%s）", row["id"], type(exc).__name__)
                     continue
             except TelegramError:
                 continue
+            self.jobs.public_result(row["id"], status)
             self.store.mark_announced(row["id"])
+        await self.jobs.tick(bot, now)
 
 
 async def cmd_raffle(update, context) -> None:
@@ -338,7 +392,8 @@ async def handle_community_callback(update, context) -> None:
         if not page or not store.enabled(msg.chat.id, "shop"):
             await query.answer("商城未开启或页面不可用。", show_alert=True)
             return
-        text, markup = _catalog(store, msg.chat.id, page)
+        text, markup = _catalog(store, msg.chat.id, page, username=getattr(context.bot, "username", None),
+                                expanded=_flag(engine, msg.chat.id))
         await query.answer()
         try:
             await query.edit_message_text(text, reply_markup=markup, link_preview_options=NO_PREVIEW)

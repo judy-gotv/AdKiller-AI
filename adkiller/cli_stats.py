@@ -29,6 +29,11 @@ TRIGGER_LABELS: dict[str, str] = {
     "gray_zone": "AI 灰区禁言",
     "gray_basic": "关键词灰区禁言",
     "ai_suspect": "AI 轻度怀疑",
+    "tier_warning": "阶梯处罚提醒",
+    "join_raid": "新人守护拦截",
+    "ai_fallback_review": "AI 故障待复核",
+    "image_qr_review": "二维码待复核",
+    "image_ocr_review": "图片文字待复核",
     "anti_flood_review": "疑似刷屏复核",
     "anti_flood_repeat": "多次快聊复核",
 }
@@ -39,6 +44,9 @@ SUSPECT_TRIGGERS = (
     "ai_suspect",
     "anti_flood_review",
     "anti_flood_repeat",
+    "channel_review",
+    "tier_warning",
+    "join_raid",
 )
 AI_TRIGGERS = ("ai_text", "ai_vision", "edited_ai", "gray_zone", "ai_suspect")
 

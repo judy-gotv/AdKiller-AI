@@ -13,6 +13,7 @@ from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 
 from .addons import NO_PREVIEW, _content, _int, _shop_url
+from .shop_panel import _flag, shop_link
 
 PANEL_PATTERN = r"^cp:[0-9a-f]{12}:[a-z][a-z0-9]{0,19}$"
 TTL = 20 * 60
@@ -77,6 +78,7 @@ class Draft:
     page: int = 0
     remove_id: int | None = None
     raffle_id: int | None = None
+    shop_admin_link: str | None = None
 
 
 def _button(draft: Draft, text: str, action: str):
@@ -140,6 +142,8 @@ class CommunityPanel:
             secrets.token_hex(6), feature, cid, settings.chat_title or str(cid),
             getattr(msg, "message_thread_id", None) if msg.chat.id == cid else None,
             uid, msg.chat.id, stage="list" if feature == "shop" else "home",
+            shop_admin_link=shop_link(getattr(bot, "username", None), cid, "a")
+                if feature == "shop" and (_flag(self.engine, cid) or self.store.shop.orders(cid)) else None,
         )
         await query.answer()
         text, markup = self.render(draft)
@@ -192,6 +196,8 @@ class CommunityPanel:
             rows = self.store.products(draft.target, draft.page * 10)
             heading = f"🛒 商城管理 · {draft.target_name}"
             buttons = [[_button(draft, "＋ 新增商品", "new")]]
+            if draft.shop_admin_link:
+                buttons.append([InlineKeyboardButton("规格、库存与订单 · 私聊", url=draft.shop_admin_link)])
             if draft.stage == "remove":
                 product = self.store.product(draft.target, draft.remove_id)
                 if product:
@@ -206,7 +212,8 @@ class CommunityPanel:
             text = f"{heading}\n\n" + ("\n".join(
                 f"#{p['id']} {p['name']}｜{p['price']}" for p in visible
             ) if visible else "这一页暂无商品。")
-            buttons.extend([[_button(draft, f"下架 #{p['id']} {p['name'][:20]}", f"r{p['id']}")] for p in visible])
+            buttons.extend([[_button(draft, f"下架 #{p['id']} {p['name'][:20]}", f"r{p['id']}")]
+                            for p in visible if not self.store.shop.managed(draft.target, p["id"])])
             nav = []
             if draft.page > 0:
                 nav.append(_button(draft, "上一页", f"p{draft.page - 1}"))
@@ -360,6 +367,9 @@ class CommunityPanel:
             if not product_id or not self.store.product(draft.target, product_id):
                 await query.answer("未找到本群的这个商品。", show_alert=True)
                 return
+            if self.store.shop.managed(draft.target, product_id):
+                await query.answer("请从私聊规格面板下架兑换商品。", show_alert=True)
+                return
             draft.remove_id, draft.stage = product_id, "remove"
         elif draft.feature == "shop" and draft.stage == "remove" and action == "drop":
             removed = self.store.remove_product(draft.target, draft.remove_id)
@@ -420,6 +430,8 @@ class CommunityPanel:
             await self.refresh(bot, draft, "未确认卡片发出，活动已关闭。请检查群权限，再确认发布。")
 
     async def receive(self, update, context) -> bool:
+        if await self.service.shop_panel.receive(update, context):
+            return True
         msg, user = update.message, update.effective_user
         reply = getattr(msg, "reply_to_message", None)
         if not reply or not user:

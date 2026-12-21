@@ -60,12 +60,14 @@ async def _post_init(app: Application) -> None:
             [
                 BotCommand("start", "打开AI-智能广告杀手主控台（AI配置/运行战报/换头像）"),
                 BotCommand("appeal", "查看或申请解除群组封禁"),
+                BotCommand("mystatus", "查看自己的处罚与申诉状态"),
             ],
             scope=BotCommandScopeAllPrivateChats(),
         )
         await app.bot.set_my_commands(
             [
-                BotCommand("spam", "回复漏网广告一键举报给管理员"),
+                BotCommand("report", "回复可疑消息私下举报，不会自动封人"),
+                BotCommand("community", "打开群规、资料、活动与贡献面板"),
                 BotCommand("shop", "浏览本群商城（群管开启后可用）"),
                 BotCommand("raffle", "查看免费抽奖（群管开启后可用）"),
             ],
@@ -79,7 +81,9 @@ async def _post_init(app: Application) -> None:
                 BotCommand("trust", "回复消息将老群友加入白名单"),
                 BotCommand("untrust", "将成员移出本群白名单"),
                 BotCommand("sban", "回复广告一键秒封并入黑库"),
-                BotCommand("spam", "回复广告举报或直接秒封"),
+                BotCommand("spam", "管理员回复广告直接执行原有秒封"),
+                BotCommand("report", "回复可疑消息提交举报，不自动封人"),
+                BotCommand("community", "打开群规、资料、活动与贡献面板"),
                 BotCommand("start", "查看AI-智能广告杀手群内快捷指引"),
                 BotCommand("shop", "浏览本群商城"),
                 BotCommand("shopadmin", "管理商品上架及下架"),
@@ -162,15 +166,131 @@ async def _post_init(app: Application) -> None:
         )
 
     app.bot_data["community"].start(app.bot)
+    engine.community_extensions.start(app.bot)
+    engine.ops_v22.start_runtime(app)
 
 
 async def _post_shutdown(app: Application) -> None:
     engine: GuardEngine = app.bot_data["engine"]
+    await engine.ops_v22.stop_runtime()
+    await engine.community_extensions.stop()
     await app.bot_data["community"].stop()
     engine.cancel_pending_delete_tasks()
     await engine.cas.close()
     await engine.llm.close()
     engine.storage.close()
+
+
+def build_application(engine: GuardEngine, token: str) -> Application:
+    """Build the production handler graph without contacting Telegram."""
+    from .community_extensions import (
+        COMMUNITY_EXTENSION_PATTERN,
+        CommunityExtensions,
+        cmd_community,
+        community_extension_callback,
+    )
+    from .job_panel import JOB_CALLBACK_PATTERN, handle_job_callback
+    from .moderation_v22 import handle_panel as handle_moderation_panel
+    from .moderation_workbench import (
+        WORKBENCH_PATTERN,
+        Workbench,
+        cmd_member_report,
+        cmd_my_status,
+        handle_workbench_callback,
+        observe_workbench_message,
+    )
+    from .ops_v22 import OPS_V22_PATTERN, OpsV22, ops_v22_callback
+    from .shop_panel import SHOP_CALLBACK_PATTERN, handle_shop_callback
+
+    app = (
+        Application.builder()
+        .token(token)
+        .concurrent_updates(32)
+        .post_init(_post_init)
+        .post_shutdown(_post_shutdown)
+        .build()
+    )
+    engine.ops_v22 = OpsV22(engine)
+    engine.community_extensions = CommunityExtensions(engine)
+    app.bot_data["engine"] = engine
+    app.bot_data["workbench"] = Workbench(engine)
+    app.bot_data["community"] = CommunityService(engine)
+    app.bot_data["community_panel"] = CommunityPanel(engine, app.bot_data["community"])
+
+    # Group 0: Commands & Callbacks & Membership/Service events
+    app.add_handler(CommandHandler("start", cmd_start_private, filters=filters.ChatType.PRIVATE), group=0)
+    app.add_handler(CommandHandler("appeal", show_appeals, filters=filters.ChatType.PRIVATE), group=0)
+    app.add_handler(CommandHandler("mystatus", cmd_my_status, filters=filters.ChatType.PRIVATE), group=0)
+    app.add_handler(CommandHandler("start", cmd_start_group, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("claim", cmd_claim, filters=filters.ChatType.PRIVATE), group=0)
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.PRIVATE & ~filters.COMMAND,
+            handle_private_owner_input,
+        ),
+        group=0,
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & (filters.TEXT | (filters.PHOTO & filters.REPLY)) & ~filters.COMMAND,
+            handle_group_admin_input,
+        ),
+        group=0,
+    )
+    app.add_handler(CommandHandler("config", cmd_config), group=0)
+    app.add_handler(CommandHandler("settopic", cmd_settopic), group=0)
+    app.add_handler(CommandHandler("antiraid", cmd_antiraid), group=0)
+    app.add_handler(CommandHandler("trust", cmd_trust), group=0)
+    app.add_handler(CommandHandler("untrust", cmd_untrust), group=0)
+    app.add_handler(CommandHandler("sban", cmd_sban), group=0)
+    app.add_handler(CommandHandler("spam", cmd_report_spam), group=0)
+    app.add_handler(CommandHandler("report", cmd_member_report, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("community", cmd_community, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("shop", cmd_shop, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("shopadmin", cmd_shopadmin, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(CommandHandler("raffle", cmd_raffle, filters=filters.ChatType.GROUPS), group=0)
+    app.add_handler(
+        CallbackQueryHandler(handle_community_callback, pattern=r"^(?:raffle:join|shop:page):[0-9]{1,19}$"),
+        group=0,
+    )
+    app.add_handler(CallbackQueryHandler(handle_community_panel, pattern=PANEL_PATTERN), group=0)
+    app.add_handler(CallbackQueryHandler(handle_appeal_callback, pattern=APPEAL_PATTERN), group=0)
+    for callback, pattern in (
+        (community_extension_callback, COMMUNITY_EXTENSION_PATTERN),
+        (handle_moderation_panel, r"^mv22:"),
+        (handle_workbench_callback, WORKBENCH_PATTERN),
+        (ops_v22_callback, OPS_V22_PATTERN),
+        (handle_job_callback, JOB_CALLBACK_PATTERN),
+        (handle_shop_callback, SHOP_CALLBACK_PATTERN),
+    ):
+        app.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
+    app.add_handler(CallbackQueryHandler(handle_callback), group=0)
+    app.add_handler(
+        MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL, observe_workbench_message),
+        group=-1,
+    )
+    app.add_handler(ChatMemberHandler(engine.handle_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER), group=0)
+    app.add_handler(ChatMemberHandler(engine.handle_chat_member, ChatMemberHandler.CHAT_MEMBER), group=0)
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS
+            & (filters.StatusUpdate.NEW_CHAT_MEMBERS | filters.StatusUpdate.LEFT_CHAT_MEMBER),
+            engine.handle_service_message,
+        ),
+        group=0,
+    )
+
+    # Group 1 (independent!): Group message & edited-message moderation.
+    # Runs even if a non-admin sent a rejected admin command like "/config 广告"!
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,
+            engine.handle_message,
+        ),
+        group=1,
+    )
+
+    return app
 
 
 def main() -> None:
@@ -194,74 +314,7 @@ def main() -> None:
     )
     engine = GuardEngine(cfg, storage, llm)
 
-    app = (
-        Application.builder()
-        .token(cfg.telegram_bot_token)
-        .concurrent_updates(32)
-        .post_init(_post_init)
-        .post_shutdown(_post_shutdown)
-        .build()
-    )
-    app.bot_data["engine"] = engine
-    app.bot_data["community"] = CommunityService(engine)
-    app.bot_data["community_panel"] = CommunityPanel(engine, app.bot_data["community"])
-
-    # Group 0: Commands & Callbacks & Membership/Service events
-    app.add_handler(CommandHandler("start", cmd_start_private, filters=filters.ChatType.PRIVATE), group=0)
-    app.add_handler(CommandHandler("appeal", show_appeals, filters=filters.ChatType.PRIVATE), group=0)
-    app.add_handler(CommandHandler("start", cmd_start_group, filters=filters.ChatType.GROUPS), group=0)
-    app.add_handler(CommandHandler("claim", cmd_claim, filters=filters.ChatType.PRIVATE), group=0)
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.PRIVATE & ~filters.COMMAND,
-            handle_private_owner_input,
-        ),
-        group=0,
-    )
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS & (filters.TEXT | (filters.PHOTO & filters.REPLY)) & ~filters.COMMAND,
-            handle_group_admin_input,
-        ),
-        group=0,
-    )
-    app.add_handler(CommandHandler("config", cmd_config), group=0)
-    app.add_handler(CommandHandler("settopic", cmd_settopic), group=0)
-    app.add_handler(CommandHandler("antiraid", cmd_antiraid), group=0)
-    app.add_handler(CommandHandler("trust", cmd_trust), group=0)
-    app.add_handler(CommandHandler("untrust", cmd_untrust), group=0)
-    app.add_handler(CommandHandler("sban", cmd_sban), group=0)
-    app.add_handler(CommandHandler(["spam", "report"], cmd_report_spam), group=0)
-    app.add_handler(CommandHandler("shop", cmd_shop, filters=filters.ChatType.GROUPS), group=0)
-    app.add_handler(CommandHandler("shopadmin", cmd_shopadmin, filters=filters.ChatType.GROUPS), group=0)
-    app.add_handler(CommandHandler("raffle", cmd_raffle, filters=filters.ChatType.GROUPS), group=0)
-    app.add_handler(
-        CallbackQueryHandler(handle_community_callback, pattern=r"^(?:raffle:join|shop:page):[0-9]{1,19}$"),
-        group=0,
-    )
-    app.add_handler(CallbackQueryHandler(handle_community_panel, pattern=PANEL_PATTERN), group=0)
-    app.add_handler(CallbackQueryHandler(handle_appeal_callback, pattern=APPEAL_PATTERN), group=0)
-    app.add_handler(CallbackQueryHandler(handle_callback), group=0)
-    app.add_handler(ChatMemberHandler(engine.handle_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER), group=0)
-    app.add_handler(ChatMemberHandler(engine.handle_chat_member, ChatMemberHandler.CHAT_MEMBER), group=0)
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS
-            & (filters.StatusUpdate.NEW_CHAT_MEMBERS | filters.StatusUpdate.LEFT_CHAT_MEMBER),
-            engine.handle_service_message,
-        ),
-        group=0,
-    )
-
-    # Group 1 (independent!): Group message & edited-message moderation.
-    # Runs even if a non-admin sent a rejected admin command like "/config 广告"!
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,
-            engine.handle_message,
-        ),
-        group=1,
-    )
+    app = build_application(engine, cfg.telegram_bot_token)
 
     logger.info("🛡 %s v%s 启动轮询...", __app_name_cn__, __version__)
     app.run_polling(

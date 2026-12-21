@@ -70,6 +70,7 @@ class SimpleCaptchaManager:
         self.timeout_seconds = max(45, timeout_seconds)
         self.pending: dict[tuple[int, int], PendingCaptcha] = {}
         self._resolving: set[tuple[int, int]] = set()
+        self.may_sanction = lambda chat_id: True
 
     async def restore_pending(self, bot: Any) -> None:
         """Recover pending captchas from SQLite after bot restart so no user is stranded."""
@@ -98,10 +99,10 @@ class SimpleCaptchaManager:
             pass
         await bot.restrict_chat_member(chat_id, user_id, permissions=perms)
 
-    async def start_challenge(self, bot: Any, chat_id: int, user: User) -> None:
+    async def start_challenge(self, bot: Any, chat_id: int, user: User) -> bool:
         key = (chat_id, user.id)
-        if key in self.pending or key in self._resolving:
-            return
+        if key in self.pending or key in self._resolving or not self.may_sanction(chat_id):
+            return False
 
         now = time.time()
         expires_at = now + self.timeout_seconds
@@ -115,7 +116,7 @@ class SimpleCaptchaManager:
             )
         except TelegramError as exc:
             logger.debug("入群验证禁言失败（可能缺少权限）chat=%s uid=%s: %s", chat_id, user.id, exc)
-            return
+            return False
 
         others = [c for c in FRUIT_CHOICES if c[0] != "orange"]
         sample = [("orange", "🍊 橘子")] + random.sample(others, 3)
@@ -139,7 +140,7 @@ class SimpleCaptchaManager:
                 await self._restore_user_perms(bot, chat_id, user.id)
             except TelegramError:
                 pass
-            return
+            return False
 
         entry = PendingCaptcha(
             chat_id=chat_id,
@@ -152,6 +153,7 @@ class SimpleCaptchaManager:
             self.storage.save_captcha(chat_id, user.id, entry.answer_key, entry.message_id, expires_at)
         entry.task = asyncio.create_task(self._expire_after(bot, entry, float(self.timeout_seconds)))
         self.pending[key] = entry
+        return True
 
     async def handle_answer(
         self, bot: Any, chat_id: int, target_uid: int, clicker_uid: int, choice: str
@@ -233,11 +235,18 @@ class SimpleCaptchaManager:
         self._resolving.add(key)
 
         try:
+            if not self.may_sanction(entry.chat_id):
+                # The original positive Telegram until_date still expires without us.
+                if self.storage:
+                    self.storage.delete_captcha(entry.chat_id, entry.user_id)
+                return
             try:
                 await bot.delete_message(entry.chat_id, entry.message_id)
             except TelegramError:
                 pass
             try:
+                if not self.may_sanction(entry.chat_id):
+                    return
                 # Finite Telegram-valid until_date (60s > Telegram's 30s permanent-ban cutoff)
                 # guarantees a crash or unban error can NEVER turn a timeout soft-kick into a permanent ban!
                 kick_until = int(time.time()) + 60
