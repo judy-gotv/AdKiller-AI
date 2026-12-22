@@ -63,13 +63,12 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.2 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.2/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
-mkdir -p data
-chmod 600 .env
-docker pull ghcr.io/judy-gotv/adkiller-ai:0.2.2
-docker run -d --name adkiller --restart unless-stopped \
-  --env-file .env -v "$PWD/data:/app/data" \
-  ghcr.io/judy-gotv/adkiller-ai:0.2.2
-docker logs --tail 50 adkiller
+docker pull ghcr.io/judy-gotv/adkiller-ai:latest
+docker run -d --name adkiller-restore --restart unless-stopped \
+  --env-file /opt/jiqiren/.env \
+  -v /opt/jiqiren/data:/app/data \
+  ghcr.io/judy-gotv/adkiller-ai:latest
+docker logs --tail 50 adkiller-restore
 ```
 
 Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`；升级后可用 `docker inspect --format '{{.State.Health.Status}}' adkiller` 查看容器自检，再用一条新的 Telegram 命令验证 Bot 能响应。
