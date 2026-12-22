@@ -4,12 +4,12 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'release/v*']
     tags: ['v*']
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag to build and publish (example v0.2.1)
+        description: Existing release tag to build and publish (example v0.2.2)
         type: string
         required: true
 
@@ -67,8 +67,42 @@ jobs:
           test "$RELEASE_TAG" = "v$version"
           printf 'revision=%s\nversion=%s\n' "$(git rev-parse HEAD)" "$version" >> "$GITHUB_OUTPUT"
 
-  publish:
+  image-smoke:
     needs: test
+    if: startsWith(github.ref, 'refs/heads/release/v') || needs.test.outputs.version != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.test.outputs.revision || github.sha }}
+          persist-credentials: false
+      - name: Enable arm64 emulation
+        if: matrix.arch == 'arm64' && hashFiles('tests/container_media_smoke.py') != ''
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        if: hashFiles('tests/container_media_smoke.py') != ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build and run the candidate offline
+        if: hashFiles('tests/container_media_smoke.py') != ''
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker buildx build --platform "linux/$ARCH" --load --tag "adkiller-smoke:$ARCH" .
+          docker run --rm --network none --platform "linux/$ARCH" \
+            -v "$PWD/tests:/smoke:ro" --entrypoint python "adkiller-smoke:$ARCH" \
+            -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
+
+  publish:
+    needs: [test, image-smoke]
     if: needs.test.outputs.version != ''
     concurrency:
       group: container-release-${{ needs.test.outputs.version }}
@@ -124,3 +158,15 @@ jobs:
             jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] |
               (index("amd64") != null and index("arm64") != null)' > /dev/null
           printf 'Verified `%s:%s` contains linux/amd64 and linux/arm64.\n' "$IMAGE" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run both published platforms offline
+        if: hashFiles('tests/container_media_smoke.py') != ''
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker run --rm --pull always --network none --platform "linux/$arch" \
+              -v "$PWD/tests:/smoke:ro" --entrypoint python "$IMAGE:$VERSION" \
+              -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
+          done
