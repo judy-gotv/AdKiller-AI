@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.2</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.3</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -11,7 +11,12 @@
 
 ---
 
-## v0.2.2 更新一览
+## v0.2.3 更新一览
+
+- 免费抽奖每填写一项就直接回复确认，显示已填进度。开奖时间按分钟填写，例如 `60` 表示 1 小时；填完仍需「预览」→「确认发布」。
+- 外链商品上架面板逐项回复确认，明确区分草稿和上架。私聊商城也会确认规格、库存、兑换码等保存结果，并提示商品是否已在成员商城显示。
+
+## v0.2.2 功能回顾
 
 | 入口 | 能做什么 |
 | --- | --- |
@@ -40,7 +45,7 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 | **私聊日志**：可关闭推送或指定本群管理员，支持 `@用户名` 和数字 ID | `/config` → **私聊日志设置** |
 | **群商城与免费抽奖**：面板里配置、预览，再确认上架或发布；两者按群默认关闭 | `/config` → **商城管理** / **抽奖设置** |
 
-[Docker 部署（推荐）](#container-install) · [一行 Bash 安装](#source-install) · [0.2.2 双架构构建记录](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50953020525)
+[Docker 部署（推荐）](#container-install) · [一行 Bash 安装](#source-install) · [双架构构建记录](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml)
 
 ## 🚀 快速部署
 
@@ -54,13 +59,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-`ghcr.io/judy-gotv/adkiller-ai:0.2.2` 已由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/runs/50953020525) 构建并校验，同时支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像，无需手动指定平台。两个平台的容器均运行了离线中文 OCR 和二维码检查。
-
-多架构镜像索引摘要：`sha256:3d2613e5a36cea01d1501a3b49d5ebfd728436dd5f51f59599ef10d31bb74481`。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.3`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.2 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.2/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.3 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.3/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest
@@ -71,9 +74,9 @@ docker run -d --name adkiller-restore --restart unless-stopped \
 docker logs --tail 50 adkiller-restore
 ```
 
-Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`；升级后可用 `docker inspect --format '{{.State.Health.Status}}' adkiller` 查看容器自检，再用一条新的 Telegram 命令验证 Bot 能响应。
+Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`；升级后可用 `docker inspect --format '{{.State.Health.Status}}' adkiller-restore` 查看示例容器的自检状态，再用一条新的 Telegram 命令验证 Bot 能响应。
 
-**从 0.2.1 升级：** 先拉取新镜像。停掉旧实例后，再私下完整备份 `.env` 和 `data/`。原先用 `docker run` 的用户，可先给已停止的旧容器改名，再用上面的命令复用原配置与数据目录。原先用安装脚本的用户也可以继续用 `adkiller update`。同一 Token 不要同时跑两个容器；旧镜像不会自动恢复旧数据库，须留好升级前备份。
+**从旧版本升级：** 先拉取新镜像。停掉旧实例后，再私下完整备份 `.env` 和 `data/`。原先用 `docker run` 的用户，可先给已停止的旧容器改名，再用上面的命令复用原配置与数据目录。原先用安装脚本的用户也可以继续用 `adkiller update`。同一 Token 不要同时跑两个容器；旧镜像不会自动恢复旧数据库，须留好升级前备份。
 
 <a id="source-install"></a>
 ### 方式二：一行 Bash 全自动安装并启动（备选）
