@@ -58,6 +58,8 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 
 多架构镜像索引摘要：`sha256:3d2613e5a36cea01d1501a3b49d5ebfd728436dd5f51f59599ef10d31bb74481`。
 
+总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
+
 以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.2 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.2/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
@@ -222,7 +224,7 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 
 ## 📦 GitHub Actions 镜像发布
 
-`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.2`）。工作流检出标签源码、核对版本、运行回归测试，再构建并检查两种架构的镜像。对包含新版测试的标签，发布前后都会在容器内离线验证中文 OCR 和二维码。不移动标签，也不部署线上 Bot。
+`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.2`）。工作流检出标签源码、核对版本、运行回归测试，再构建并检查两种架构的镜像。对包含新版测试的标签，发布前后都会在容器内离线验证中文 OCR 和二维码。正式发布保留版本标签；仅把最新且通过校验的稳定版同时标为 `latest`，重跑历史标签不会将 `latest` 倒退。不会部署线上 Bot。
 
 
 ## 📝 自动封禁、解封申诉与私聊日志

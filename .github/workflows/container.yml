@@ -105,7 +105,7 @@ jobs:
     needs: [test, image-smoke]
     if: needs.test.outputs.version != ''
     concurrency:
-      group: container-release-${{ needs.test.outputs.version }}
+      group: adkiller-ghcr-latest
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -137,6 +137,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and publish one image for both architectures
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -170,3 +171,35 @@ jobs:
               -v "$PWD/tests:/smoke:ro" --entrypoint python "$IMAGE:$VERSION" \
               -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
           done
+      - name: Promote the newest verified stable version to latest
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ needs.test.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Read live tags, not the checkout's (possibly historical) refs.
+          newest=$(git ls-remote --tags --refs origin |
+            sed -nE 's@^.*refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$@\1@p' | LC_ALL=C sort -V | tail -n 1)
+          test -n "$newest"
+          if [[ "$VERSION" != "$newest" ]]; then
+            echo "Published version $VERSION only; latest is reserved for $newest."
+            exit 0
+          fi
+
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          # Inspect the real public registry result without Actions credentials.
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          package=${IMAGE#ghcr.io/}
+          token=$(curl -fsS --max-time 30 "https://ghcr.io/token?service=ghcr.io&scope=repository:$package:pull" | jq -er .token)
+          for tag in "$VERSION" latest; do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+              "https://ghcr.io/v2/$package/manifests/$tag" > "$d/$tag"
+          done
+          cmp "$d/$VERSION" "$d/latest"
+          test "sha256:$(sha256sum "$d/latest" | cut -d' ' -f1)" = "$DIGEST"
+          printf 'Verified `latest` points to `%s` (%s).\n' "$VERSION" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
