@@ -460,12 +460,19 @@ class CommunityPanel:
         draft.data[key] = value
         if msg.chat.id == draft.target:
             self.engine.mark_command_handled(msg.chat.id, msg.message_id)
-        if draft.feature == "raffle" and all(draft.data.get(k) for k in RAFFLE_FIELDS):
-            error = self._validate(draft, int(time.time()))
-            notice = f"已记录设置，但还不能发布：{error}" if error else (
-                f"✅ 抽奖设置已填完（开奖：{draft.data['when'].label}），尚未发布。"
-                "请回到抽奖面板，点击「预览」→「确认发布」。"
-            )
+        if draft.feature == "raffle":
+            label = RAFFLE_FIELDS[key][0]
+            notice = f"✅ {label}已填入草稿。"
+            if key == "when":
+                notice += f"开奖：{value.label}。"
+            filled = sum(bool(draft.data.get(field)) for field in RAFFLE_FIELDS)
+            if filled < len(RAFFLE_FIELDS):
+                notice += f"已填 {filled}/{len(RAFFLE_FIELDS)} 项，请回到抽奖面板继续填写。"
+            else:
+                error = self._validate(draft, int(time.time()))
+                notice += f"暂不能发布：{error}" if error else (
+                    "抽奖设置已填完，尚未发布。请回到抽奖面板，点击「预览」→「确认发布」。"
+                )
             await self.refresh(context.bot, draft, notice)
             await msg.reply_text(notice)
         else:
