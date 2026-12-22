@@ -1,6 +1,7 @@
 """Commerce integration through private Telegram callbacks and durable SQLite."""
 
 import itertools
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -91,6 +92,32 @@ class TestShopExpansion(unittest.IsolatedAsyncioTestCase):
         valid = await self.answer(admin, "7")
         valid.reply_text.assert_awaited_once_with("✅ 库存已更新。", do_quote=False)
         self.assertEqual(self.shop.stock(self.shop.sku(self.cid,sid),self.now), 7)
+
+    async def test_admin_spec_receipt_matches_member_catalog_and_sale_window(self):
+        async def member_catalog():
+            msg = self.msg(self.cid, chat_type="supergroup")
+            self.context.args = []
+            with patch.object(self.svc, "allow_shop_post", return_value=True):
+                await cmd_shop(NS(effective_message=msg, edited_message=None), self.context)
+            return msg.reply_text.await_args.args[0]
+
+        _, admin = await self.open(self.admin, "a")
+        for name, future in (("即时商品", False), ("预约商品", True)):
+            with self.subTest(name=name):
+                await self.click(admin, "new")
+                created = await self.answer(admin, name)
+                self.assertIn("群成员暂时看不到", created.reply_text.await_args.args[0])
+                self.assertNotIn(name, await member_catalog())
+                if future:
+                    await self.click(admin, "window")
+                    start = datetime.fromtimestamp(self.now + 86400, timezone.utc).strftime("%Y-%m-%d %H:%M +00:00")
+                    window = await self.answer(admin, f"{start} | - | 1")
+                    self.assertIn("还看不到", window.reply_text.await_args.args[0])
+                await self.click(admin, "spec")
+                saved = await self.answer(admin, "标准 | stock | 0")
+                self.assertIn("还看不到" if future else "可在商城看到", saved.reply_text.await_args.args[0])
+                self.assertEqual(name in await member_catalog(), not future)
+                await self.click(admin, "products")
 
     async def test_admin_import_member_variant_and_idempotent_code_job(self):
         pid,sid = self.sku("code")

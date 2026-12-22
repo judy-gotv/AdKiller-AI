@@ -460,7 +460,7 @@ class ShopPanel:
         raw = (msg.text or "").strip()
         fields = [x.strip() for x in raw.split("|")]
         notice = {
-            "new": "商品已创建，可继续配置兑换规格。",
+            "new": "商品已创建，群成员暂时看不到。添加兑换规格且处于上架时段后会显示。",
             "window": "商品时间和限购设置已保存。",
             "spec": "兑换规格已新增。",
             "stock": "库存已更新。",
@@ -515,6 +515,12 @@ class ShopPanel:
             await msg.reply_text(str(exc))
             return True
         s.prompt = None
+        if action in ("spec", "window"):
+            product = self.store.product(s.group, s.product)
+            visible = self.store.visible(product, now) and (
+                product["url"] or self.store.skus(s.group, s.product)
+            )
+            notice += "群成员目前可在商城看到此商品。" if visible else "群成员目前还看不到此商品。"
         if action in ("codes", "pickup"):
             try:
                 await msg.delete()
