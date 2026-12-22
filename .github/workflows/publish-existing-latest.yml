@@ -1,0 +1,59 @@
+name: Alias verified 0.2.2 image as latest
+
+on:
+  push:
+    branches: [ops/ghcr-latest-0.2.2]
+    paths: [.github/workflows/publish-existing-latest.yml]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: adkiller-ghcr-latest
+  cancel-in-progress: false
+
+jobs:
+  alias:
+    if: github.repository == 'judy-gotv/AdKiller-AI'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      IMAGE: ghcr.io/judy-gotv/adkiller-ai
+      DIGEST: sha256:3d2613e5a36cea01d1501a3b49d5ebfd728436dd5f51f59599ef10d31bb74481
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Sign in to GHCR with the repository workflow token
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Alias the existing immutable manifest and verify it anonymously
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          token=$(curl -fsS --max-time 30 'https://ghcr.io/token?service=ghcr.io&scope=repository:judy-gotv/adkiller-ai:pull' | jq -er '.token')
+          url="https://ghcr.io/v2/judy-gotv/adkiller-ai/manifests"
+          sha() { printf 'sha256:%s' "$(sha256sum "$1" | cut -d' ' -f1)"; }
+          get() { curl -sS --max-time 30 -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' "$@"; }
+
+          status=$(get -w '%{http_code}' -o "$d/source" "$url/0.2.2")
+          test "$status" = 200
+          test "$(sha "$d/source")" = "$DIGEST"
+          jq -e '([.manifests[] | select(.platform.os == "linux") | .platform.architecture] | unique) == ["amd64", "arm64"]' "$d/source"
+          status=$(get -w '%{http_code}' -o "$d/latest" "$url/latest")
+          if [[ "$status" = 200 ]]; then
+            test "$(sha "$d/latest")" = "$DIGEST" || { echo 'Refusing to replace a different existing latest image.'; exit 1; }
+          elif [[ "$status" = 404 ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          else
+            echo "Unexpected status for latest: $status"; exit 1
+          fi
+          status=$(get -w '%{http_code}' -o "$d/latest" "$url/latest")
+          test "$status" = 200
+          cmp "$d/source" "$d/latest"
+          printf 'Verified public latest == 0.2.2 (%s), linux/amd64 and linux/arm64.\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
