@@ -79,12 +79,22 @@ class TestCommunityPanel(unittest.IsolatedAsyncioTestCase):
         await self.reply(draft, "别人填的", uid=123)
         self.assertNotIn("title", draft.data)
         await self.reply(draft, "圣诞抽奖")
-        for key, val in (("prize", "图书"), ("quantity", "2"), ("winners", "3"), ("when", "30")):
-            await self.fill(draft, key, val)
+        for key, val in (("prize", "图书"), ("quantity", "2"), ("winners", "3")):
+            partial = await self.fill(draft, key, val)
+            partial.reply_text.assert_not_awaited()
+        invalid = await self.fill(draft, "when", "30")
+        self.assertIn("中奖人数不能超过", invalid.reply_text.await_args.args[0])
         bad = await self.click(draft, "preview")
         self.assertIn("不能超过", bad.answer.await_args.args[0])
         self.bot.send_message.assert_not_awaited()
-        await self.fill(draft, "quantity", "6")
+        ready = await self.fill(draft, "quantity", "6")
+        ready.reply_text.assert_awaited_once()
+        confirmation = ready.reply_text.await_args.args[0]
+        self.assertIn("发布后 30 分钟", confirmation)
+        self.assertIn("尚未发布", confirmation)
+        self.assertIn("「预览」→「确认发布」", confirmation)
+        self.assertIn(confirmation, self.bot.edit_message_text.await_args.kwargs["text"])
+        self.assertIsNone(self.db.addons.active_raffle(-1001))
         await self.click(draft, "publish")  # cannot skip preview even with all fields filled
         self.bot.send_message.assert_not_awaited()
         await self.click(draft, "preview")

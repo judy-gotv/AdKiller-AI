@@ -22,7 +22,10 @@ RAFFLE_FIELDS = {
     "prize": ("奖品名称", "请输入奖品名称（最多 120 字）。"),
     "quantity": ("奖品总份数", "请输入奖品总份数（1–9999）。"),
     "winners": ("中奖人数", "请输入中奖人数（1–10，不超过奖品总份数）。每位固定 1 份。"),
-    "when": ("开奖时间", "请输入发布后多少分钟（1–10080），或指定日期时间：YYYY-MM-DD HH:MM +08:00。"),
+    "when": (
+        "开奖时间",
+        "请输入发布后多少分钟（1–10080，例如 60 表示 1 小时），或指定日期时间：YYYY-MM-DD HH:MM +08:00。",
+    ),
 }
 SHOP_FIELDS = {
     "name": ("商品名称", "请输入商品名称（最多 70 字）。"),
@@ -457,7 +460,16 @@ class CommunityPanel:
         draft.data[key] = value
         if msg.chat.id == draft.target:
             self.engine.mark_command_handled(msg.chat.id, msg.message_id)
-        await self.refresh(context.bot, draft, "已保存。")
+        if draft.feature == "raffle" and all(draft.data.get(k) for k in RAFFLE_FIELDS):
+            error = self._validate(draft, int(time.time()))
+            notice = f"已记录设置，但还不能发布：{error}" if error else (
+                f"✅ 抽奖设置已填完（开奖：{draft.data['when'].label}），尚未发布。"
+                "请回到抽奖面板，点击「预览」→「确认发布」。"
+            )
+            await self.refresh(context.bot, draft, notice)
+            await msg.reply_text(notice)
+        else:
+            await self.refresh(context.bot, draft, "已保存。")
         return True
 
     @staticmethod
