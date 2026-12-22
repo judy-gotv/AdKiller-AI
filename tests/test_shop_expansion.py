@@ -78,6 +78,20 @@ class TestShopExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ok)
         return msg
 
+    async def test_admin_stock_reply_confirms_only_valid_changes(self):
+        pid, sid = self.sku("stock", 2)
+        _, admin = await self.open(self.admin, "a")
+        await self.click(admin, f"prod{pid}")
+        await self.click(admin, f"sku{sid}")
+        await self.click(admin, "stock")
+        invalid = await self.answer(admin, "x")
+        invalid.reply_text.assert_awaited_once()
+        self.assertNotIn("库存已更新", invalid.reply_text.await_args.args[0])
+        self.assertEqual(self.shop.stock(self.shop.sku(self.cid,sid),self.now), 2)
+        valid = await self.answer(admin, "7")
+        valid.reply_text.assert_awaited_once_with("✅ 库存已更新。", do_quote=False)
+        self.assertEqual(self.shop.stock(self.shop.sku(self.cid,sid),self.now), 7)
+
     async def test_admin_import_member_variant_and_idempotent_code_job(self):
         pid,sid = self.sku("code")
         _,admin = await self.open(self.admin,"a")
@@ -86,6 +100,7 @@ class TestShopExpansion(unittest.IsolatedAsyncioTestCase):
         await self.click(admin,"codes")
         msg = await self.answer(admin,"FIRST-UNIQUE\nSECOND-UNIQUE\nFIRST-UNIQUE")
         msg.delete.assert_awaited_once()
+        msg.reply_text.assert_awaited_once_with("✅ 已导入 2 个新码，重复项已跳过。", do_quote=False)
         self.assertNotIn("FIRST-UNIQUE",repr(self.bot.edit_message_text.await_args))
         self.assertEqual(self.shop.stock(self.shop.sku(self.cid,sid),self.now),2)
         group_msg = self.msg(self.cid,chat_type="supergroup")

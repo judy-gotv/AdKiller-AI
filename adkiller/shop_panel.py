@@ -459,7 +459,14 @@ class ShopPanel:
         action, now = pending[1], int(time.time())
         raw = (msg.text or "").strip()
         fields = [x.strip() for x in raw.split("|")]
-        notice = "已保存。"
+        notice = {
+            "new": "商品已创建，可继续配置兑换规格。",
+            "window": "商品时间和限购设置已保存。",
+            "spec": "兑换规格已新增。",
+            "stock": "库存已更新。",
+            "bundle": "礼包组合已保存。",
+            "slot": "领取时段已新增。",
+        }.get(action, "已保存。")
         try:
             if not raw or len(raw) > 4096:
                 raise ShopError("请输入有效文本。")
@@ -514,6 +521,8 @@ class ShopPanel:
             except TelegramError:
                 notice += " 原私聊输入未能自动删除，可手动删除。"
         await self.edit(context.bot, s, notice)
+        # A receipt must not quote the input, especially after deleting codes.
+        await msg.reply_text(f"✅ {notice}", do_quote=False)
         return True
 
 

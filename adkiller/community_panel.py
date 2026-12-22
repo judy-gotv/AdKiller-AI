@@ -476,7 +476,14 @@ class CommunityPanel:
             await self.refresh(context.bot, draft, notice)
             await msg.reply_text(notice)
         else:
-            await self.refresh(context.bot, draft, "已保存。")
+            label = SHOP_FIELDS[key][0]
+            notice = "✅ 已从草稿清除商品图片。" if key == "photo" and not value else f"✅ {label}已填入草稿。"
+            if all(draft.data.get(field) for field in ("name", "price", "url")):
+                notice += "必填项已齐，商品尚未上架。请回到面板，点击「预览」→「确认上架」。"
+            else:
+                notice += "请回到商品面板继续填写。"
+            await self.refresh(context.bot, draft, notice)
+            await msg.reply_text(notice)
         return True
 
     @staticmethod
