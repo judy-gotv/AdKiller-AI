@@ -19,7 +19,7 @@
 - AI 自检验证 JSON 与实际图片颜色，坏 JSON 重试原输入，鉴权、余额及限流错误不反复请求；已有 AI 安全降级和所有扩展继续可用。
 - 启动不丢弃 Telegram 排队消息；跳过过久的命令、私聊及成员事件；新版本对已认领的操作类更新做跨重启去重，防刷屏忽略窗口之外旧消息，更新器需实际收到轮询响应才判就绪。
 
-可靠性修复参考上游 [ShieOrange d90285d](https://github.com/Kylin010/ShieOrange/commit/d90285d) 和 [42ef9e4](https://github.com/Kylin010/ShieOrange/commit/42ef9e4)，保留 MIT 版权声明，针对本项目扩展适配。建议升级前备份完整 `.env` 与 `data/`。
+
 
 ### CAS 配置与检查
 
