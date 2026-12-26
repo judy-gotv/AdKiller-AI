@@ -44,6 +44,14 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
                 return handler.callback.__name__
         self.fail(f"Unrouted callback: {value}")
 
+    async def test_stale_gate_registered_before_all_action_handlers(self):
+        from adkiller.main import _skip_stale_actions, PollingBot
+        self.assertIsInstance(self.app.bot, PollingBot)
+        first = min(self.app.handlers)
+        self.assertEqual(first, -2)
+        self.assertIs(self.app.handlers[first][0].callback, _skip_stale_actions)
+        self.assertIs(self.app.update_processor, self.engine.order)
+
     async def test_management_panel_buttons_reach_the_expected_handlers(self):
         gs = self.engine.get_group_settings(self.group.id, "Testing")
         _, keyboard = build_panel_view(self.engine, gs)

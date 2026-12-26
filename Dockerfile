@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY adkiller ./adkiller
 COPY assets ./assets
+COPY LICENSE ./LICENSE
 
 RUN mkdir -p /app/data
 

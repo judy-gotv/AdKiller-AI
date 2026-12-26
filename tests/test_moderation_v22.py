@@ -101,7 +101,7 @@ class ModerationV22Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(row["dry_run"] == 1 and "试运行拟处置" in row["reason"] for row in rows))
         self.assertTrue({"ai_text", "captcha_join", "service_cleanup", "fast_chat"} <= {row["trigger_type"] for row in rows})
         self.assertEqual(self.storage.get_clean_count(-1001, 56), 0)
-        self.assertTrue(self.storage.claim_first_message_review(-1001, 42))
+        self.assertTrue(self.storage.claim_first_message_review(-1001, 42, 999))
         self.assertTrue(all(c.kwargs.get("reply_markup") is None for c in self.bot.send_message.await_args_list))
 
     async def test_selective_auto_raid_state_expiry_and_pilot(self):
@@ -158,8 +158,17 @@ class ModerationV22Tests(unittest.IsolatedAsyncioTestCase):
         self.wb.queue_review.assert_called()
         self.store._next_probe_at = 0
         await self.msg(24, "这条是正常的消息")
+        self.llm.classify.assert_awaited_once()
+        row = self.storage.conn.execute(
+            "SELECT first_message_id, first_review_status FROM user_stats WHERE chat_id=? AND user_id=?",
+            (-1001, 42),
+        ).fetchone()
+        self.assertEqual(tuple(row), (22, "failed"))
+        # A different new member triggers the existing half-open probe; the failed first
+        # message is not silently replaced by a later message from its sender.
+        await self.msg(25, "这条是正常的消息", uid=43)
         self.assertEqual(self.llm.classify.await_count, 2)
-        self.assertEqual(self.storage.get_clean_count(-1001, 42), 1)
+        self.assertEqual(self.storage.get_clean_count(-1001, 43), 1)
         notice_texts = "\n".join(a.args[1] for a in self.bot.send_message.await_args_list)
         self.assertEqual(notice_texts.count("AI 暂时不可用"), 1)
         self.assertIn("已恢复", notice_texts)

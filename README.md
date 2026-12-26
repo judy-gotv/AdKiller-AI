@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.3</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.4</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -11,7 +11,23 @@
 
 ---
 
-## v0.2.3 更新一览
+## v0.2.4 更新一览
+
+- 首句审核按群组与发送者顺序认领，记录原消息 ID 与进行中、完成、失败、中断状态。失败不以第二条消息替代；启动恢复时提醒主人，已开启审核工作台的群可在工作台复核失败候选。保留分层审核及观察模式。
+- 无法核实管理员或关联频道身份时暂停自动处置，给主人发限频告警；不缓存查询失败、不使用过期缓存授予操作权限。
+- CAS 健康状态、最后成功时间和当日实际请求成功/失败计数显示在私聊 `/start`、群内 `/config` 与启动报告，未配置密钥不请求。
+- AI 自检验证 JSON 与实际图片颜色，坏 JSON 重试原输入，鉴权、余额及限流错误不反复请求；已有 AI 安全降级和所有扩展继续可用。
+- 启动不丢弃 Telegram 排队消息；跳过过久的命令、私聊及成员事件；新版本对已认领的操作类更新做跨重启去重，防刷屏忽略窗口之外旧消息，更新器需实际收到轮询响应才判就绪。
+
+可靠性修复参考上游 [ShieOrange d90285d](https://github.com/Kylin010/ShieOrange/commit/d90285d) 和 [42ef9e4](https://github.com/Kylin010/ShieOrange/commit/42ef9e4)，保留 MIT 版权声明，针对本项目扩展适配。建议升级前备份完整 `.env` 与 `data/`。
+
+### CAS 配置与检查
+
+[CAS 官方 API](https://cas.chat/api/) 要求 Combot 密钥。在 [Combot Settings](https://combot.org/settings) 登录并生成密钥，在服务器的 `.env` 填写 `CAS_API_KEY=你的密钥`（不要提交到 Git 或发到群里），随后使用原来的环境文件和数据目录重新创建容器。Docker Run 部署必须重新创建容器，单独 `docker restart` 不会重新读取环境文件；Bash/Compose 部署可使用 `adkiller restart`。
+
+未填或格式错误时明确暂停 CAS，其余防护正常；鉴权错误暂停 6 小时，临时错误暂停 2 分钟。缓存命中、未配置和暂停期间的跳过不计为实际请求，未命中黑库的正常查询计成功。群内 `/config` 可确认开关、状态和本群计数；私聊 `/start` 查看全局状态。最后成功时间为本次进程实际查询记录，重启后等待首次查询；每日请求计数保存在数据库。
+
+## v0.2.3 更新回顾
 
 - 免费抽奖每填写一项就直接回复确认，显示已填进度。开奖时间按分钟填写，例如 `60` 表示 1 小时；填完仍需「预览」→「确认发布」。
 - 外链商品上架面板逐项回复确认，明确区分草稿和上架。私聊商城也会确认规格、库存、兑换码等保存结果，并提示商品是否已在成员商城显示。
@@ -59,11 +75,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.3`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.4`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.3 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.3/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.4 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.4/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest
@@ -92,7 +108,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/judy-gotv/AdKiller-AI/main/s
 2. **配置 AI 接口与 API Key（随时热更新，不填也能跑）**：
    * **方式 A（推荐 · 私聊点按钮）**：私聊你的机器人发 `/start` → 点 **`🤖 配置 AI 接口 / API Key`** → 选服务商预设或自定义地址 → 填入 API Key，**立即热生效并自动探测多模态识图**，无需重启容器。
    * **方式 B（终端填写）**：在 `setup.sh` 第 3 步直接填写，或随时运行 `adkiller config`；若手动修改了 `.env`，执行 `adkiller restart`（内部使用 `docker compose up -d --force-recreate adkiller`）即可重新加载最新环境变量。
-   * **零 Key 硬防模式**：暂不填 API Key 时默认运行保守低误杀的本地硬防（CAS 黑库 / 分层防刷屏 / 木马拦截 / 入群验证 / 应急反炸群 / 群友 `/spam` 举报）。
+   * **零 Key 硬防模式**：暂不填 API Key 时默认运行保守低误杀的本地硬防（分层防刷屏 / 木马拦截 / 入群验证 / 应急反炸群 / 群友 `/spam` 举报）。
 3. **拉进群设为管理员**：勾选 **删除消息**、**封禁用户**（如需开启入群验证或灰区禁言，请保留限制成员权限）。机器人进群后会自动发一张**AI-智能广告杀手入场报到图**，并自动注册分层 `/` 指令提示菜单；群内发 `/config`（完整支持**匿名群管**与**本群关联频道**；多匿名管修改文案时自动转至个人私聊输入以防串改）即可点按钮开关全部防护。
 
 <details>
@@ -168,7 +184,7 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 * **数据存在哪里（本机 SQLite）**：所有群配置、白名单、封禁/禁言记录、统计计数与私聊录入的模型配置均保存在你服务器的本地 `data/adkiller.db` 中；AI-智能广告杀手本身不设任何官方云端、中转服务器或遥测上报。
 * **外部请求发给谁（按实际开启的功能）**：
   * **AI 语义 / 识图审核**（填入 `AI_API_KEY` 后启用）：待审消息摘要、近期群聊上下文及必要时的图片/贴纸缩略图会发往**你自己配置的模型 API 地址（`AI_BASE_URL`）**，受对应模型服务商的隐私政策约束。若希望聊天内容完全不出内网，可将 `AI_BASE_URL` 指向本机/内网自部署 OpenAI 兼容服务（如 Ollama / vLLM），或留空 `AI_API_KEY` 仅启用本地硬防。
-  * **CAS 全球黑库查询**（默认开启，可在 `/config` 随时关闭）：新成员入群或首次发言时，会向 `api.cas.chat` 查询该账号的纯数字 User ID（不发送任何聊天消息内容）。
+  * **CAS 全球黑库查询**（默认开关开启，但必须配置密钥才能查询，可在 `/config` 随时关闭）：新成员入群或首次发言时，会向 `api.cas.chat` 查询该账号的纯数字 User ID（不发送任何聊天消息内容）。
 
 ---
 
@@ -194,7 +210,7 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 * **灰区复读升权 & 团伙复读 AI 核验**：持续审核时，单次 50～79 分疑似软广在 24 小时内反复发送会升权并追删副本。参与审核的消息如在 60 秒内由 ≥ 3 个不同账号发送相同内容，会触发 AI 核验。确认为广告后仅封当前发言人并向管理员推送逐人复核卡片。
 * **分级处置**按群内审核阈值执行。首条短句与长句使用同一阈值。普通账号得分达到封禁阈值（默认 ≥ 80）时会删消息并永久封禁。灰区（默认 65～79，可开关）会删消息并禁言 24 小时。在频道审核模式下，明确广告可删消息，频道封禁由管理员决定。
 * **实用防护全家桶（全部 `/config` 一键开关）**：
-  * **免费 CAS 全球黑库前置秒杀**（入群瞬间 & 首次发言 0 AI 成本拦截）；
+  * **可选 CAS 全球黑库前置拦截**（入群瞬间 & 首次发言 0 AI 成本拦截）；
   * **简易 1 点选「🍊 橘子」入群验证**（默认关闭，不与其他验证 Bot 冲突，验证完成或超时自动清消息）；
   * **群内封禁播报 & 定时自毁**（默认 30 分钟自动删除、重启不丢倒计时；`/config` → **📢 封禁播报 ▸** 支持自定义模板与自毁时长）；
   * **一键应急 `/antiraid` 反炸群**（自动静默限制新入群账号）；

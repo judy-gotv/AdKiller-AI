@@ -141,6 +141,13 @@ class Storage:
                 PRIMARY KEY (chat_id, user_id)
             );
 
+            CREATE TABLE IF NOT EXISTS action_update_receipts (
+                update_id INTEGER PRIMARY KEY,
+                claimed_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS action_receipts_time
+                ON action_update_receipts(claimed_at);
+
             CREATE TABLE IF NOT EXISTS layered_review_slots (
                 chat_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
@@ -262,6 +269,8 @@ class Storage:
             "ai_errors": "INTEGER NOT NULL DEFAULT 0",
             "mutes": "INTEGER NOT NULL DEFAULT 0",
             "cas_bans": "INTEGER NOT NULL DEFAULT 0",
+            "cas_successes": "INTEGER NOT NULL DEFAULT 0",
+            "cas_errors": "INTEGER NOT NULL DEFAULT 0",
             "swarm_bans": "INTEGER NOT NULL DEFAULT 0",
             "prompt_tokens": "INTEGER NOT NULL DEFAULT 0",
             "completion_tokens": "INTEGER NOT NULL DEFAULT 0",
@@ -276,6 +285,9 @@ class Storage:
             self.conn.execute(
                 "ALTER TABLE user_stats ADD COLUMN first_message_reviewed INTEGER NOT NULL DEFAULT 0"
             )
+        for name, ddl in (("first_message_id", "INTEGER"), ("first_review_status", "TEXT")):
+            if name not in user_cols:
+                self.conn.execute(f"ALTER TABLE user_stats ADD COLUMN {name} {ddl}")
         self.conn.commit()
 
     def _row_to_group(self, row: sqlite3.Row, fallback_title: str = "") -> GroupSettings:
@@ -648,19 +660,59 @@ class Storage:
         return int(row["c"]) if row else 0
 
     # ---- Clean message stats ----
-    def claim_first_message_review(self, chat_id: int, user_id: int) -> bool:
-        """Reserve a member's only review before network I/O, including across restarts."""
-        result = self.conn.execute(
-            """
-            INSERT INTO user_stats (chat_id, user_id, first_seen_at, first_message_reviewed)
-            VALUES (?, ?, ?, 1)
-            ON CONFLICT(chat_id, user_id) DO UPDATE SET first_message_reviewed = 1
-            WHERE clean_count = 0 AND first_message_reviewed = 0
-            """,
-            (chat_id, user_id, time.time()),
-        )
-        self.conn.commit()
+    def claim_first_message_review(self, chat_id: int, user_id: int, message_id: int) -> bool:
+        """Pin one original message. No later message may replace a failed or pending review."""
+        with self.conn:
+            result = self.conn.execute(
+                """
+                INSERT INTO user_stats (chat_id, user_id, first_seen_at, first_message_id, first_review_status)
+                VALUES (?, ?, ?, ?, 'pending')
+                ON CONFLICT(chat_id, user_id) DO UPDATE
+                SET first_message_id = excluded.first_message_id, first_review_status = 'pending'
+                WHERE clean_count = 0 AND first_message_reviewed = 0 AND first_message_id IS NULL
+                """,
+                (chat_id, user_id, time.time(), message_id),
+            )
         return result.rowcount == 1
+
+    def finish_first_review(self, chat_id: int, user_id: int, message_id: int, *, failed: bool) -> None:
+        with self.conn:
+            self.conn.execute(
+                """UPDATE user_stats SET first_review_status=?, first_message_reviewed=?
+                   WHERE chat_id=? AND user_id=? AND first_message_id=? AND first_review_status='pending'""",
+                ("failed" if failed else "done", int(not failed), chat_id, user_id, message_id),
+            )
+
+    def mark_interrupted_reviews(self) -> int:
+        """Called once before starting the single polling process. Never store raw messages."""
+        with self.conn:
+            return self.conn.execute(
+                "UPDATE user_stats SET first_review_status='interrupted' WHERE first_review_status='pending'"
+            ).rowcount
+
+    def claim_action_update(self, update_id: int, *, now: Optional[float] = None) -> bool:
+        """Reserve a side-effecting update once; Telegram retains updates for up to 24h."""
+        at = time.time() if now is None else now
+        with self.conn:
+            self.conn.execute("DELETE FROM action_update_receipts WHERE claimed_at<?", (at - 172800,))
+            return self.conn.execute(
+                "INSERT OR IGNORE INTO action_update_receipts(update_id,claimed_at) VALUES(?,?)",
+                (update_id, at),
+            ).rowcount == 1
+
+    def first_review_summary(self, chat_id: Optional[int] = None) -> dict[str, int]:
+        counts = {status: 0 for status in ("pending", "done", "failed", "interrupted")}
+        where = " WHERE first_review_status IS NOT NULL"
+        args: tuple = ()
+        if chat_id is not None:
+            where += " AND chat_id=?"
+            args = (chat_id,)
+        for row in self.conn.execute(
+            "SELECT first_review_status, COUNT(*) FROM user_stats" + where + " GROUP BY first_review_status", args
+        ):
+            if row[0] in counts:
+                counts[row[0]] = int(row[1])
+        return counts
 
     def claim_layered_review(self, chat_id: int, user_id: int, message_id: int, limit: int) -> bool:
         """Atomically reserve a distinct starter message, before any model request."""
@@ -708,6 +760,8 @@ class Storage:
             "mutes",
             "deletes",
             "cas_bans",
+            "cas_successes",
+            "cas_errors",
             "swarm_bans",
             "prompt_tokens",
             "completion_tokens",
@@ -752,6 +806,8 @@ class Storage:
             "mutes",
             "deletes",
             "cas_bans",
+            "cas_successes",
+            "cas_errors",
             "swarm_bans",
             "prompt_tokens",
             "completion_tokens",
@@ -780,6 +836,8 @@ class Storage:
             "mutes",
             "deletes",
             "cas_bans",
+            "cas_successes",
+            "cas_errors",
             "swarm_bans",
             "prompt_tokens",
             "completion_tokens",

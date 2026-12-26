@@ -104,8 +104,9 @@ def backup_database(state_dir: Path) -> None:
         snapshot.replace(state_dir / "pre-update.db")
 
 
-def wait_for_polling(expected_image: str) -> None:
+def wait_for_polling(expected_image: str, *, legacy: bool = False) -> None:
     deadline = time.monotonic() + 120
+    confirmed_start = None
     while time.monotonic() < deadline:
         status, image, restarts, started = command(
             "docker", "inspect", "--format",
@@ -116,8 +117,18 @@ def wait_for_polling(expected_image: str) -> None:
             log = command(
                 "docker", "logs", "--since", started, "adkiller", timeout=10, include_stderr=True
             )
-            if "telegram.ext.Application: Application started" in log:
-                return
+            if any(f"telegram.ext.Application: {state}" in log for state in (
+                "Application is stopping", "Application.stop() complete", "Application stopped"
+            )):
+                raise RuntimeError("Telegram application stopped during startup")
+            marker = ("telegram.ext.Application: Application started" if legacy
+                      else "adkiller.polling: Telegram polling confirmed")
+            if marker in log:
+                if confirmed_start == started:
+                    return
+                confirmed_start = started
+        else:
+            confirmed_start = None
         time.sleep(2)
     raise RuntimeError("Telegram polling did not start")
 
@@ -135,6 +146,8 @@ def deploy(sha: str, owner: int, state_dir: Path) -> str:
         if command("git", "status", "--porcelain") or command("git", "symbolic-ref", "--short", "HEAD") != "main":
             raise RuntimeError("The deployment checkout must be clean and on main")
         old_sha = command("git", "rev-parse", "HEAD")
+        old_source = command("git", "show", f"{old_sha}:adkiller/main.py")
+        old_legacy = "Telegram polling confirmed" not in old_source
         if old_sha == sha:
             return "already"
         command("git", "fetch", "--no-tags", REPOSITORY, MAIN_REF)
@@ -175,7 +188,7 @@ def deploy(sha: str, owner: int, state_dir: Path) -> str:
             command("git", "reset", "--keep", old_sha)
             command("docker", "image", "tag", old_image, live_tag)
             command("docker", "compose", "up", "-d", "--no-build", "--no-deps", "adkiller")
-            wait_for_polling(old_image)
+            wait_for_polling(old_image, legacy=old_legacy)
             return "rolled_back"
         return "updated"
 

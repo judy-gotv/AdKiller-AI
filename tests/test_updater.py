@@ -112,4 +112,4 @@ class TestDeployment(unittest.TestCase):
             cmd.assert_any_call("git", "merge", "--ff-only", NEW)
             cmd.assert_any_call("git", "reset", "--keep", OLD)
             cmd.assert_any_call("docker", "image", "tag", "sha256:old", "adkiller-adkiller")
-            self.assertEqual(health.call_args_list, [call("sha256:new"), call("sha256:old")])
+            self.assertEqual(health.call_args_list, [call("sha256:new"), call("sha256:old", legacy=True)])

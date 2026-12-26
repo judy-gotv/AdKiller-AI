@@ -32,6 +32,7 @@ from .llm import (
     validate_model_name,
 )
 from .moderation_v22 import ModerationV22, extract_image_signals, media_support, pilot_moderation
+from .order import MessageOrder
 from .rules import evaluate_basic_rules
 from .storage import GroupSettings, Storage
 from .xray import (
@@ -434,6 +435,8 @@ class SpamFingerprintCache:
 
 class GuardEngine:
     def __init__(self, cfg: AppConfig, storage: Storage, llm: UniversalAIClient):
+        self.order = MessageOrder()
+        self._alert_after: dict[tuple[int, str], float] = {}
         self.cfg = cfg
         self.storage = storage
         self.llm = llm
@@ -976,7 +979,9 @@ class GuardEngine:
             default_flood_max=self.cfg.default_flood_max,
         )
 
-    async def get_linked_chat_id(self, bot: Any, chat_id: int) -> Optional[int]:
+    async def get_linked_chat_id(
+        self, bot: Any, chat_id: int, *, require_known: bool = False
+    ) -> Optional[int]:
         now = time.time()
         cached = self.linked_chat_cache.get(chat_id)
         if cached and cached[0] > now:
@@ -986,7 +991,10 @@ class GuardEngine:
             chat_info = await bot.get_chat(chat_id)
             linked_id = getattr(chat_info, "linked_chat_id", None)
         except TelegramError:
-            pass
+            # Unknown is not a confirmed absence. Never cache a failed lookup.
+            if require_known:
+                raise
+            return None
         if len(self.linked_chat_cache) >= 2000:
             expired = [k for k, v in self.linked_chat_cache.items() if v[0] <= now]
             for k in expired:
@@ -1068,7 +1076,7 @@ class GuardEngine:
         user_id: int,
         *,
         allow_stale_fallback: bool = True,
-    ) -> bool:
+    ) -> Optional[bool]:
         """Check actual Telegram group admin status (independent of global OWNER_IDS).
 
         When allow_stale_fallback=True and Telegram API temporarily times out, falls back to the
@@ -1100,9 +1108,19 @@ class GuardEngine:
             logger.warning("获取群 %s 管理员列表失败（临时异常）: %s", chat_id, exc)
             if allow_stale_fallback:
                 fallback = self._last_known_admins.get(chat_id)
-                if fallback and fallback[0] > now:
-                    return user_id in fallback[1]
-            return False
+                if fallback and fallback[0] > now and user_id in fallback[1]:
+                    return True
+            # A missing name in an expired snapshot cannot rule out a recent promotion.
+            try:
+                member = await bot.get_chat_member(chat_id, user_id)
+            except TelegramError:
+                return None
+            if getattr(member, "status", None) not in (
+                ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER,
+                ChatMemberStatus.RESTRICTED, ChatMemberStatus.LEFT, ChatMemberStatus.BANNED,
+            ):
+                return None
+            return _extract_member_rights(member).is_admin
 
     async def check_admin_perm(
         self,
@@ -1709,6 +1727,11 @@ class GuardEngine:
                 logger.warning("群 %s 入场报到发送失败: %s", cm.chat.id, exc)
 
     # ---- Chat Member Events (Admin Demotion Revocation + Join Protection) ----
+    async def _cas_banned(self, chat_id: int, user_id: int) -> bool:
+        return await self.cas.is_banned(
+            user_id, record=lambda metric: self.storage.inc_metric(chat_id, metric)
+        )
+
     async def handle_chat_member(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         cm = update.chat_member
         if not cm or not cm.chat or cm.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
@@ -1817,9 +1840,9 @@ class GuardEngine:
                 )
             return
 
-        # 2. Free CAS global blacklist check on join
+        # 2. Optional CAS global blacklist check on join
         if gs.cas_enabled:
-            if await self.cas.is_banned(user.id):
+            if await self._cas_banned(cm.chat.id, user.id):
                 ban_ok = False
                 shadow = gs.dry_run or not self.automatic_enforcement_allowed(cm.chat.id)
                 if not shadow:
@@ -1910,14 +1933,9 @@ class GuardEngine:
                                  reserved_layered: bool, channel: bool) -> None:
         cid = gs.chat_id
         outage = self.mod_v22.ai_failure(cid, time.monotonic(), attempted=attempted_ai)
-        # Do not consume a first-message review permanently due to provider outage.
-        with self.storage.conn:
-            if reserved_first:
-                self.storage.conn.execute(
-                    "UPDATE user_stats SET first_message_reviewed=0 WHERE chat_id=? AND user_id=? AND clean_count=0",
-                    (cid, actor_id),
-                )
-            if reserved_layered:
+        # Preserve the exact failed first message. Layered review keeps its existing retry budget.
+        if reserved_layered:
+            with self.storage.conn:
                 self.storage.conn.execute(
                     "DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?",
                     (cid, actor_id, msg.message_id),
@@ -1935,7 +1953,46 @@ class GuardEngine:
                 if not gs.dry_run:
                     self._queue_review(msg, "ai_fallback_review", fallback.reason)
 
+    async def _review_alert(self, bot: Any, msg: Message, kind: str, detail: str) -> None:
+        """Limit outage alerts per group. Never include the upstream body or message content."""
+        now = time.monotonic()
+        key = (msg.chat.id, kind)
+        logger.warning("审核需人工确认 chat=%s msg=%s %s", msg.chat.id, msg.message_id, detail)
+        if self._alert_after.get(key, 0) > now:
+            return
+        self._alert_after = {k: t for k, t in self._alert_after.items() if t > now}
+        self._alert_after[key] = now + 300
+        for owner in self.get_owner_ids():
+            try:
+                await bot.send_message(
+                    owner,
+                    f"⚠️ {detail}\n群 {msg.chat.id} · 消息 {msg.message_id}，请人工检查。"
+                    "\n同群同类告警 5 分钟内只提醒一次。",
+                )
+            except TelegramError:
+                logger.warning("审核告警私信未送达")
+
+    async def _defer_identity(
+        self, bot: Any, msg: Message, gs: GroupSettings, is_edited: bool, kind: str
+    ) -> None:
+        """Do not replace a deferred first message with the sender's next line."""
+        actor = msg.sender_chat or msg.from_user
+        if (not gs.dry_run and not is_edited and actor
+                and ((gs.first_message_only and not gs.layered_review_limit)
+                     or (gs.layered_review_limit and msg.sender_chat))):
+            if self.storage.claim_first_message_review(msg.chat.id, actor.id, msg.message_id):
+                self.storage.finish_first_review(msg.chat.id, actor.id, msg.message_id, failed=True)
+        self.order.release()
+        label = "关联频道" if kind == "linked" else "管理员身份"
+        if not gs.dry_run:
+            self._queue_review(msg, "identity_lookup", f"无法核实{label}，暂停自动处置")
+        await self._review_alert(bot, msg, kind, f"无法核实{label}，已暂停处置此消息")
+
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        async with self.order.turn(update.edited_message or update.message):
+            await self._select_message(update, context)
+
+    async def _select_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         is_edited = update.edited_message is not None
         msg = update.edited_message or update.message
         if not msg or not msg.chat:
@@ -1969,8 +2026,15 @@ class GuardEngine:
         # ---- Configurable Per-Group Exemption / Bypass Checks ----
         is_own_group_anon = bool(msg.sender_chat and msg.sender_chat.id == msg.chat.id)
         linked_id: Optional[int] = None
-        if msg.sender_chat and not is_own_group_anon:
-            linked_id = await self.get_linked_chat_id(context.bot, msg.chat.id)
+        if msg.sender_chat and not is_own_group_anon and not getattr(msg, "is_automatic_forward", False):
+            try:
+                linked_id = await self.get_linked_chat_id(
+                    context.bot, msg.chat.id, require_known=True
+                )
+            except TelegramError:
+                if not getattr(msg, "is_automatic_forward", False):
+                    await self._defer_identity(context.bot, msg, gs, is_edited, "linked")
+                return
         is_linked_channel = bool(
             getattr(msg, "is_automatic_forward", False)
             or (user and user.id == 777000)
@@ -2010,14 +2074,17 @@ class GuardEngine:
             if gs.exempt_owners and self.is_owner(user.id):
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                 return
-            if gs.exempt_admins and await self.is_chat_admin_only(
-                context.bot,
-                msg.chat.id,
-                user.id,
-                allow_stale_fallback=gs.admin_cache_fallback,
-            ):
-                await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
-                return
+            if gs.exempt_admins:
+                admin = await self.is_chat_admin_only(
+                    context.bot, msg.chat.id, user.id,
+                    allow_stale_fallback=gs.admin_cache_fallback,
+                )
+                if admin is None:
+                    await self._defer_identity(context.bot, msg, gs, is_edited, "admin")
+                    return
+                if admin:
+                    await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
+                    return
             if gs.exempt_trusted and self.storage.is_trusted(msg.chat.id, user.id):
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                 return
@@ -2085,9 +2152,56 @@ class GuardEngine:
         reserved_first = False
         reserved_layered = False
 
+        if first_message_only and not is_edited and clean_count == 0:
+            if gs.dry_run:
+                review_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, 1)
+            else:
+                reserved_first = review_message = self.storage.claim_first_message_review(cid, actor_id, msg.message_id)
+        if layered_member:
+            starter_message = False
+            if not is_edited:
+                if gs.dry_run:
+                    starter_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, gs.layered_review_limit)
+                else:
+                    reserved_layered = starter_message = self.storage.claim_layered_review(
+                        cid, actor_id, msg.message_id, gs.layered_review_limit
+                    )
+            # Edits do not consume a slot; an edit that adds a link or attachment still qualifies.
+            review_message = starter_message or bool(
+                xray.plain_urls or xray.hidden_links or xray.inline_buttons or xray.via_bot
+                or xray.external_reply or xray.forward_from or xray.special_payload
+                or xray.media_type or xray.poll_info or xray.obfuscation_flags
+            )
+
+        self.order.release()
+        failed = True
+        try:
+            await self._moderate(
+                context, msg, gs, xray, actor_id, clean_count, mod=mod,
+                is_edited=is_edited, is_channel_speaker=is_channel_speaker,
+                first_message_only=first_message_only, layered_member=layered_member,
+                review_message=review_message, reserved_first=reserved_first,
+                reserved_layered=reserved_layered,
+            )
+            failed = False
+        except asyncio.CancelledError:
+            # Persist pending; startup recovery records interrupted.
+            reserved_first = False
+            raise
+        finally:
+            if reserved_first:
+                self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=failed)
+
+    async def _moderate(
+        self, context, msg, gs, xray, actor_id, clean_count, *, mod,
+        is_edited, is_channel_speaker, first_message_only, layered_member,
+        review_message, reserved_first, reserved_layered,
+    ) -> None:
+        user = msg.from_user
+        cid = msg.chat.id
         # ---- Layer 1: Zero-cost instant rules ----
         if gs.cas_enabled and user and not is_channel_speaker and clean_count == 0:
-            if await self.cas.is_banned(user.id):
+            if await self._cas_banned(cid, user.id):
                 profile = await self.get_profile(context.bot, user)
                 if not gs.dry_run:
                     self.storage.inc_metric(msg.chat.id, "cas_bans")
@@ -2104,7 +2218,10 @@ class GuardEngine:
                 )
                 return
 
-        if gs.anti_flood and not is_edited:
+        sent_at = getattr(msg, "date", None)
+        if gs.anti_flood and not is_edited and (
+            not sent_at or time.time() - sent_at.timestamp() < gs.flood_window
+        ):
             flood = self._shadow_flood if gs.dry_run else self.flood
             is_flood, burst_ids = flood.record_and_check(
                 msg.chat.id,
@@ -2243,27 +2360,6 @@ class GuardEngine:
                     profile=profile,
                 )
                 return
-
-        if first_message_only and not is_edited and clean_count == 0:
-            if gs.dry_run:
-                review_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, 1)
-            else:
-                reserved_first = review_message = self.storage.claim_first_message_review(cid, actor_id)
-        if layered_member:
-            starter_message = False
-            if not is_edited:
-                if gs.dry_run:
-                    starter_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, gs.layered_review_limit)
-                else:
-                    reserved_layered = starter_message = self.storage.claim_layered_review(
-                        cid, actor_id, msg.message_id, gs.layered_review_limit
-                    )
-            # Edits do not consume a slot; an edit that adds a link or attachment still qualifies.
-            review_message = starter_message or bool(
-                xray.plain_urls or xray.hidden_links or xray.inline_buttons or xray.via_bot
-                or xray.external_reply or xray.forward_from or xray.special_payload
-                or xray.media_type or xray.poll_info or xray.obfuscation_flags
-            )
 
         have_ocr, have_qr = media_support() if mod.get("ocr") or mod.get("qr") else (False, False)
         scan_image = bool(xray.media_type and (
@@ -2411,6 +2507,12 @@ class GuardEngine:
                 if attempted_ai:
                     self.storage.inc_metric(cid, "ai_errors")
                     logger.warning("AI 审核异常（%s）", format_safe_llm_error(exc))
+                if reserved_first:
+                    self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True)
+                    self._queue_review(msg, "first_ai_failure", "首句 AI 审核失败，请人工核查")
+                    await self._review_alert(
+                        context.bot, msg, "ai", f"首句 AI 审核失败（{format_safe_llm_error(exc)}）"
+                    )
                 if not mod:
                     if gs.local_rules_enabled:
                         # Preserve explicitly configured v0.2.1 keyword treatment when the new
