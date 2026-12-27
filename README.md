@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.4</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.5</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -11,7 +11,15 @@
 
 ---
 
-## v0.2.4 更新一览
+## v0.2.5 更新一览：样本诊断联动原群查杀
+
+- 群管理员在 `/config` → **样本查杀联动** 开启（默认关，按群保存）。需本人和 Bot 均有删除消息、限制成员权限。
+- **推荐最快入口：**在群里直接回复漏掉的广告并发送 `/checkspam`。Bot 使用原消息及本群主题、阈值、灰区与阶梯处罚规则复查，达到明确广告条件时按群模式执行。试运行只记录拟处置，暂停则不执行；主人、白名单、管理员受保护。关联频道/匿名管理员受保护，外部频道按本群外部频道规则处理。AI 异常、不一致或低分时不自动处罚。
+- **私聊转发入口：**主人转发后的诊断仍保存。开启联动后，Bot 保存最近 48 小时内可核实的原群直接消息指纹（不保存额外群聊正文），显示可能来源及原消息链接供管理员确认；也可回复诊断并补发原群消息链接。Telegram 普通转发无原群 ID 或消息 ID，不能凭昵称、分数或内容猜测来源；必须确认索引与实际原消息一致后才重新按原群规则审核，必要时用临时私聊转发副本核实并尽力删除副本。无法核实（例如开启前、转发隐私隐藏、原消息自身为转发或复杂媒体）改用群内 `/checkspam`，不会盲目删除或处罚。
+- AI 通过后只针对已验证的原消息追加处置；除现有 Telegram 封禁策略本身的消息撤回外，不扩大为删其他历史消息。删除失败、过期、权限变化或审核期间消息变化均停止后续封禁/禁言。结果发送发起管理员私聊（未开启私聊时群内反馈）；面板最近执行记录区分实际结果，成功/失败不会重复处罚，观察模式不消耗实际处置资格。候选确认 15 分钟有效，重启后请重新转发。
+- Telegram Bot API 一般只能删除 48 小时内消息；这项联动不代替手动 `/sban`，不改变原自动审核、商城、抽奖或成员申诉功能。
+
+## v0.2.4 更新回顾
 
 - 首句审核按群组与发送者顺序认领，记录原消息 ID 与进行中、完成、失败、中断状态。失败不以第二条消息替代；启动恢复时提醒主人，已开启审核工作台的群可在工作台复核失败候选。保留分层审核及观察模式。
 - 无法核实管理员或关联频道身份时暂停自动处置，给主人发限频告警；不缓存查询失败、不使用过期缓存授予操作权限。
@@ -21,7 +29,9 @@
 
 
 
-### CAS 配置与检查
+### CAS 配置与检查（可选）
+
+CAS 是第三方反垃圾黑名单，不是 AI。不使用时直接留空 `CAS_API_KEY`，无需注册或购买服务，其余防护正常。
 
 [CAS 官方 API](https://cas.chat/api/) 要求 Combot 密钥。在 [Combot Settings](https://combot.org/settings) 登录并生成密钥，在服务器的 `.env` 填写 `CAS_API_KEY=你的密钥`（不要提交到 Git 或发到群里），随后使用原来的环境文件和数据目录重新创建容器。Docker Run 部署必须重新创建容器，单独 `docker restart` 不会重新读取环境文件；Bash/Compose 部署可使用 `adkiller restart`。
 
@@ -75,11 +85,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.4`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.5`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.4 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.4/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.5 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.5/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest

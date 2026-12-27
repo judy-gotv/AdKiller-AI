@@ -583,6 +583,10 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
                 ),
             ],
             [
+                InlineKeyboardButton(f"🔬 样本查杀联动：{'开' if settings.enabled(cid, 'sample_enforcement') else '关'} ▸",
+                                     callback_data=f"cfg:sample_menu:{cid}"),
+            ],
+            [
                 InlineKeyboardButton("🧪 审核与风控 ▸", callback_data=f"mv22:{cid}:home"),
                 InlineKeyboardButton("📋 审核 / 申诉工作台 ▸", callback_data=f"wb:home:{cid}"),
             ],
@@ -1191,7 +1195,11 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
         f"• AI 判定理由：{ai_reason}\n\n"
         f"✅ 完整 Bot API 原始结构与透视快照已存档（样本 #{sample_id}），可直接在服务器查看分析！"
     )
-    await msg.reply_text(reply)
+    samples = context.application.bot_data.get("sample_actions")
+    if samples:
+        await samples.offer(context.bot, msg, sample_id, reply)
+    else:
+        await msg.reply_text(reply)
 
 
 async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1210,6 +1218,9 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
 
     field_name = engine.pop_owner_input_state(user.id) if engine.is_owner(user.id) else None
     if not field_name:
+        samples = context.application.bot_data.get("sample_actions")
+        if samples and engine.is_owner(user.id) and await samples.on_link(context.bot, msg):
+            return
         handled_cfg = await _process_admin_config_input(update, context)
         if not handled_cfg and engine.is_owner(user.id) and getattr(msg, "forward_origin", None) is not None:
             await _diagnose_forwarded_sample(update, context)
@@ -2273,6 +2284,40 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             toast = "已开启商城；点「商城管理」" if enabled else "已关闭商城"
         else:
             toast = "已开启免费抽奖；点「抽奖设置」" if enabled else "已关闭免费抽奖并取消未结束活动"
+    elif action in ("sample_menu", "sample_toggle"):
+        from .sample_enforcement import OPTION
+        service = context.application.bot_data.get("sample_actions")
+        if not service:
+            await query.answer("样本模块未加载", show_alert=True)
+            return
+        from .guard import _extract_member_rights
+        try:
+            rights = _extract_member_rights(await context.bot.get_chat_member(cid, user.id))
+        except TelegramError:
+            await query.answer("权限查询失败", show_alert=True)
+            return
+        if not rights.satisfies(require_delete=True, require_restrict=True):
+            await query.answer("仅本群有删除及限制权限的真实管理员可设置", show_alert=True)
+            return
+        store = engine.storage.moderation
+        if action == "sample_toggle":
+            service.set_enabled(cid, not store.enabled(cid, OPTION))
+        enabled = store.enabled(cid, OPTION)
+        rows = service.conn.execute("SELECT mid,score,result FROM sample_action_receipts WHERE chat_id=? ORDER BY created DESC LIMIT 5", (cid,)).fetchall()
+        history = "\n".join(f"#{r['mid']} · {r['score']}分 · {r['result']}" for r in rows) or "暂无"
+        text = (f"🔬 样本查杀联动 · {gs.chat_title or cid}\n状态：{'已开启' if enabled else '已关闭'}"
+                "\n按本群阈值、灰区与阶梯处罚执行，试运行不处罚。"
+                "\n私聊转发后确认来源/回复原消息链接，或本群回复原广告发送 /checkspam。"
+                "\n仅索引开启期间的近期消息指纹（不存群聊正文），无法确认来源则不处罚。"
+                "\n最近执行记录：\n" + history)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("关闭联动" if enabled else "开启联动", callback_data=f"cfg:sample_toggle:{cid}")],
+                                      [InlineKeyboardButton("返回", callback_data=f"cfg:open:{cid}")]])
+        await query.answer(f"样本联动已{'开启' if enabled else '关闭'}" if action == "sample_toggle" else "样本查杀联动")
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except TelegramError:
+            pass
+        return
     elif action == "mode":
         if gs.enabled and not gs.dry_run:
             gs.dry_run = True

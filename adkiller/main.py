@@ -48,6 +48,7 @@ from .panel import (
     handle_private_owner_input,
 )
 from .storage import Storage
+from .sample_enforcement import SampleActions, PATTERN as SAMPLE_PATTERN, cmd_checkspam, handle_sample_callback
 
 
 class PollingBot(ExtBot):
@@ -126,6 +127,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("trust", "回复消息将老群友加入白名单"),
                 BotCommand("untrust", "将成员移出本群白名单"),
                 BotCommand("sban", "回复广告一键秒封并入黑库"),
+                BotCommand("checkspam", "回复原消息进行AI复查并按群策略查杀"),
                 BotCommand("spam", "管理员回复广告直接执行原有秒封"),
                 BotCommand("report", "回复可疑消息提交举报，不自动封人"),
                 BotCommand("community", "打开群规、资料、活动与贡献面板"),
@@ -268,6 +270,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     app.bot_data["startup_time"] = time.time()
     app.add_handler(TypeHandler(Update, _skip_stale_actions), group=-2)
     app.bot_data["workbench"] = Workbench(engine)
+    app.bot_data["sample_actions"] = SampleActions(engine)
     app.bot_data["community"] = CommunityService(engine)
     app.bot_data["community_panel"] = CommunityPanel(engine, app.bot_data["community"])
 
@@ -297,6 +300,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     app.add_handler(CommandHandler("trust", cmd_trust), group=0)
     app.add_handler(CommandHandler("untrust", cmd_untrust), group=0)
     app.add_handler(CommandHandler("sban", cmd_sban), group=0)
+    app.add_handler(CommandHandler("checkspam", cmd_checkspam, filters=filters.ChatType.GROUPS), group=0)
     app.add_handler(CommandHandler("spam", cmd_report_spam), group=0)
     app.add_handler(CommandHandler("report", cmd_member_report, filters=filters.ChatType.GROUPS), group=0)
     app.add_handler(CommandHandler("community", cmd_community, filters=filters.ChatType.GROUPS), group=0)
@@ -316,6 +320,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         (ops_v22_callback, OPS_V22_PATTERN),
         (handle_job_callback, JOB_CALLBACK_PATTERN),
         (handle_shop_callback, SHOP_CALLBACK_PATTERN),
+        (handle_sample_callback, SAMPLE_PATTERN),
     ):
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
     app.add_handler(CallbackQueryHandler(handle_callback), group=0)

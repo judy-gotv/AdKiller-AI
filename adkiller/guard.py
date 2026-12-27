@@ -2797,7 +2797,8 @@ class GuardEngine:
         xray: MessageXRay,
         profile: dict[str, Any],
         extra_msg_ids: Optional[list[int]] = None,
-    ) -> None:
+        exact_sample: bool = False,
+    ) -> Optional[str]:
         chat = msg.chat
         user = msg.from_user
         is_channel_speaker = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
@@ -2822,7 +2823,13 @@ class GuardEngine:
 
         now = time.time()
         preview = xray.build_preview()
-        live_now = self.automatic_enforcement_allowed(chat.id)
+        def may_act():
+            return self.automatic_enforcement_allowed(chat.id) and (
+                not exact_sample or self.storage.moderation.enabled(chat.id, "sample_enforcement")
+            )
+        if exact_sample and (not gs.enabled or not self.storage.moderation.enabled(chat.id, "sample_enforcement")):
+            return "本群样本查杀已关闭或暂停，未处置"
+        live_now = may_act()
         shadow = gs.dry_run or not live_now
         tier_cfg = self.mod_v22.settings(chat.id) if pilot_moderation(self, chat.id) else {}
         proposed = action
@@ -2830,7 +2837,7 @@ class GuardEngine:
             action = self.mod_v22.tier(chat.id, actor_id, msg.message_id, trigger_type,
                                        action, tier_cfg, dry=shadow, now=now)
         if action == "skip":
-            return
+            return "该消息已有阶梯处罚记录，未重复执行"
         mute_seconds = 60 * tier_cfg.get("mute_minutes", 30) if tier_cfg.get("escalation") and trigger_type != "malware_file" else 86400
         if action != proposed:
             reason += "（阶梯式处罚）"
@@ -2844,12 +2851,12 @@ class GuardEngine:
             self._shadow_log(chat.id, actor_id, display_name, trigger_type, reason, intended,
                              preview=preview, score=score, channel=actor_id if is_channel_speaker else None)
             await self._mod_notice(bot, gs, f"试运行拟处置：{intended}\n用户：{display_name} ({actor_id})\n原因：{reason}")
-            return
+            return f"👀 试运行拟处置：{intended}；未实际删除或封禁"
 
         # Dedup for repeated updates arriving during a successful legacy ban. Do not convert
         # a ladder warning or a narrowly-scoped raid deletion into a follow-up sanction.
         dedup_key = (chat.id, actor_id)
-        if (action == "ban" and not tier_cfg.get("escalation")
+        if (not exact_sample and action == "ban" and not tier_cfg.get("escalation")
                 and now - self.recently_banned.get(dedup_key, 0) < 10):
             try:
                 await bot.delete_message(chat.id, msg.message_id)
@@ -2867,6 +2874,8 @@ class GuardEngine:
         ban_ok = False
         mute_ok = False
         if action == "warn":
+            if exact_sample and not may_act():
+                return "本群已暂停，未发送提醒"
             try:
                 await bot.send_message(
                     chat.id,
@@ -2878,9 +2887,9 @@ class GuardEngine:
                 status_badge = "⚠️ [发送阶梯提醒失败，未出手处罚]"
         else:
             to_delete = {msg.message_id}
-            if extra_msg_ids:
+            if extra_msg_ids and not exact_sample:
                 to_delete.update(extra_msg_ids)
-            if action == "ban":
+            if action == "ban" and not exact_sample:
                 if trigger_type not in {"external_channel", "via_bot"}:
                     if wb := getattr(self.storage, "workbench", None):
                         wb.observe_message(msg, spam=True)
@@ -2888,7 +2897,7 @@ class GuardEngine:
                     if now - ts <= 60:
                         to_delete.add(mid)
             for mid in to_delete:
-                if not self.automatic_enforcement_allowed(chat.id):
+                if not may_act():
                     break
                 try:
                     if await bot.delete_message(chat.id, mid):
@@ -2899,6 +2908,12 @@ class GuardEngine:
                 except TelegramError:
                     pass
 
+            if exact_sample and not deleted_ok:
+                # An absent/edited/deletion-denied source must never lead to a ban
+                # just because a forwarded copy scored highly.
+                return "⚠️ 原消息删除未完成（可能已删除、超时或权限不足），未追加封禁/禁言"
+            if exact_sample and deleted_ok and action != "delete_only" and not (is_channel_speaker and action == "mute_review"):
+                self.storage.inc_metric(chat.id, "deletes")
             if action == "delete_only":
                 if deleted_ok:
                     self.storage.inc_metric(chat.id, "deletes")
@@ -2909,10 +2924,12 @@ class GuardEngine:
                         self.storage.inc_metric(chat.id, "deletes")
                     status_badge = ("⚖️ [频道马甲疑似灰区：已删当前消息，请复核是否封禁该频道]"
                                     if deleted_ok else "⚠️ [频道马甲疑似灰区：删消息未完成，请人工复核]")
-                elif user and self.automatic_enforcement_allowed(chat.id):
+                elif user and may_act():
                     try:
                         until = int(time.time() + mute_seconds)
-                        await bot.restrict_chat_member(chat.id, user.id, permissions=MUTE_PERMS, until_date=until)
+                        restricted = await bot.restrict_chat_member(chat.id, user.id, permissions=MUTE_PERMS, until_date=until)
+                        if exact_sample and not restricted:
+                            raise TelegramError("限制成员未确认成功")
                         self.storage.inc_metric(chat.id, "mutes")
                         self._record_penalty(chat.id, user.id, "mute", until, reason)
                         mute_ok = True
@@ -2920,12 +2937,16 @@ class GuardEngine:
                                         + (" 已删触发消息。" if deleted_ok else " 未删触发消息。"))
                     except TelegramError:
                         status_badge = "⚠️ [禁言失败]" + (" 已删触发消息。" if deleted_ok else "")
-            elif action == "ban" and self.automatic_enforcement_allowed(chat.id):
+            elif action == "ban" and may_act():
                 try:
                     if is_channel_speaker and msg.sender_chat:
-                        await bot.ban_chat_sender_chat(chat.id, msg.sender_chat.id)
+                        banned = await bot.ban_chat_sender_chat(chat.id, msg.sender_chat.id)
+                        if exact_sample and not banned:
+                            raise TelegramError("封禁频道未确认成功")
                     elif user:
-                        await bot.ban_chat_member(chat.id, user.id, revoke_messages=True)
+                        banned = await bot.ban_chat_member(chat.id, user.id, revoke_messages=True)
+                        if exact_sample and not banned:
+                            raise TelegramError("封禁成员未确认成功")
                         self._record_penalty(chat.id, user.id, "ban", 0, reason)
                     else:
                         return
@@ -2945,6 +2966,8 @@ class GuardEngine:
                         reason=reason, duration="永久封禁",
                     )
 
+        if exact_sample and deleted_ok and not (ban_ok or mute_ok) and status_badge == "未处置":
+            status_badge = "✅ 原消息已删除；后续处罚未执行（本群已暂停）"
         logger.info(
             "%s chat=%s actor=%s trigger=%s score=%d del_ok=%s ban_ok=%s reason=%s preview=%s",
             status_badge,
@@ -3020,6 +3043,7 @@ class GuardEngine:
                 await bot.send_message(target_log_chat, text, reply_markup=keyboard)
             except TelegramError as exc:
                 logger.warning("发送审计日志到 %s 失败: %s", target_log_chat, exc)
+        return status_badge
 
 
 async def _delete_later(bot: Any, chat_id: int, message_id: int, delay: int) -> None:
