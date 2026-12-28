@@ -239,4 +239,3 @@ class AlertTests(unittest.IsolatedAsyncioTestCase):
             self.alerts.record(CHAT,"announcement",resource=n+1)
         count=self.storage.conn.execute("SELECT COUNT(*) FROM ops_incidents WHERE chat_id=?",(CHAT,)).fetchone()[0]
         self.assertEqual(count,200)
-
