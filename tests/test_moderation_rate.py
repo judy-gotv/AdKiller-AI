@@ -1,5 +1,6 @@
 """Flood-limit recovery is bounded, source-bound, and never a blanket Telegram retry."""
 import asyncio
+import itertools
 import sqlite3
 import tempfile
 import time
@@ -10,7 +11,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 from unittest.mock import patch
 
-from telegram import Chat, Message, User
+from telegram import Chat, Message, Update, User
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from adkiller.config import AppConfig
@@ -196,6 +197,7 @@ class HandlerRateTests(unittest.IsolatedAsyncioTestCase):
         # is installed. The branch-local shim is used only for focused testing.
         self._shim = not hasattr(self.engine, "capture_review_token")
         self._source_current = True
+        self._updates = itertools.count(1)
         if self._shim:
             self.engine.capture_review_token = lambda msg: (msg.chat.id, msg.message_id)
             self.engine.review_token_current = lambda token: self._source_current
@@ -209,7 +211,7 @@ class HandlerRateTests(unittest.IsolatedAsyncioTestCase):
 
     async def moderate(self, msg=None):
         msg = msg or self.message()
-        await self.engine.handle_message(NS(message=msg, edited_message=None), self.ctx)
+        await self.engine.handle_message(Update(next(self._updates), message=msg), self.ctx)
 
     async def checkspam(self, mid=85, *, observe=True):
         target = self.message(mid)
@@ -238,7 +240,7 @@ class HandlerRateTests(unittest.IsolatedAsyncioTestCase):
             if not self._shim:
                 self.llm.classify.return_value = SpamVerdict(False, 0, "edited")
                 edit = self.message(mid, edit=True)
-                await asyncio.create_task(self.engine.handle_message(NS(message=None,edited_message=edit), self.ctx))
+                await asyncio.create_task(self.engine.handle_message(Update(next(self._updates), edited_message=edit), self.ctx))
             raise RetryAfter(0)
         self.bot.delete_message.side_effect = edit_then_reject
         await self.moderate()
