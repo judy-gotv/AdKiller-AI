@@ -52,6 +52,7 @@ from .xray import (
 )
 
 from .group_migration import GroupMigrations, group_held
+from .impersonation import ImpersonationWatch
 
 logger = logging.getLogger("adkiller.guard")
 
@@ -512,6 +513,7 @@ class GuardEngine:
         self.mod_v22 = ModerationV22(storage.conn)
         self.audit_cache = AuditCacheRevisions(storage.conn)
         self.moderation_rate = ModerationRateLimiter(storage.conn)
+        self.impersonation = ImpersonationWatch(self)
         self.captcha.may_sanction = lambda cid: (
             self.is_group_allowed(cid) and self.storage.has_group(cid)
             and self.automatic_enforcement_allowed(cid) and self.get_group_settings(cid).join_captcha
@@ -2461,7 +2463,11 @@ class GuardEngine:
                 )
                 return
 
+        # Identity-similarity is independent of first-message scope and all
+        # moderation verdicts. It cannot change punishment or exemptions.
         if user and not is_channel_speaker and not is_own_group_anon and not is_linked_channel:
+            await self.impersonation.observe(context.bot, msg, gs)
+            self._assert_review_current()
             if gs.exempt_owners and self.is_owner(user.id):
                 self._decision_mark("owner")
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)

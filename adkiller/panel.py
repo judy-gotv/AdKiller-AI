@@ -678,6 +678,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
              InlineKeyboardButton("♻️ 审核缓存 ▸",callback_data=f"cfg:cache_menu:{cid}")],
             [InlineKeyboardButton("⏱ Telegram 限流处理 ▸",callback_data=f"cfg:rate_menu:{cid}")],
             [InlineKeyboardButton("🔎 漏杀原因查询 ▸", callback_data=f"cfg:diagnosis_menu:{cid}")],
+            [InlineKeyboardButton("🪪 冒充管理员预警 ▸",callback_data=f"cfg:imp_menu:{cid}")],
             [
                 InlineKeyboardButton(
                     f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'} ▸",
@@ -2486,6 +2487,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.message.delete()
         except TelegramError:
             pass
+        return
+
+    if action.startswith("imp_"):
+        from .impersonation import handle_panel
+        await handle_panel(engine, context.bot, query, action, cid)
         return
 
     if action.startswith("appeal_") and action != "appeal_toggle":

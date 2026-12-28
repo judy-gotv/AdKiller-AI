@@ -50,6 +50,7 @@ KEEP_CHAT = {
     "sample_review_history", "ai_safety_reviews", "audit_cache_revisions",
     "review_session_history", "review_message_revision",
     "review_diagnosis_settings", "review_diagnoses",
+    "impersonation_settings", "impersonation_alerts",
 }
 KEEP_CHAT_ALT = {
     "mv22_raid", "mv22_joins", "mv22_shadow_raid", "mv22_shadow_joins",
