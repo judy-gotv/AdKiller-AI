@@ -186,6 +186,37 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.delete_message.assert_not_awaited()
         self.bot.restrict_chat_member.assert_not_awaited()
 
+    async def test_attendance_codes_are_source_bound_and_history_survives_move(self):
+        s = self.engine.community_extensions.store
+        now = int(time.time())
+        s.set(OLD, "events", True)
+        event = s.add_event(OLD, "活动签到", "", now+900, "+08:00", 3, 300, 0, OWNER, now)
+        s.setup_attendance(OLD, event, 30, 120, now)
+        for user in (BUYER, OWNER):
+            s.rsvp(OLD, event, user, "join", now)
+        status, checked = s.issue_attendance(OLD, event, BUYER, now)
+        self.assertEqual(status, "issued")
+        self.assertEqual(s.redeem_attendance(OLD,event,BUYER,checked,OWNER,now),"ok")
+        status, old_code = s.issue_attendance(OLD, event, OWNER, now)
+        self.assertEqual(status, "issued")
+        row = await self.stage()
+        self.assertEqual(s.issue_attendance(OLD,event,OWNER,now+31),("closed",None))
+        self.assertEqual(s.redeem_attendance(OLD,event,OWNER,old_code,OWNER,now),"closed")
+        nonce = self.preview(row)
+        await self.service.confirm(self.bot,nonce,OWNER)
+        self.assertIsNone(s.attendance(OLD,event))
+        self.assertIsNotNone(s.attendance(NEW,event))
+        self.assertEqual(s.attendance_entry(event,BUYER)["state"],"checked")
+        self.assertEqual(s.attendance_entry(event,OWNER)["state"],"revoked")
+        self.assertEqual(s.attendance_entry(event,OWNER)["code_digest"],"")
+        self.assertEqual(s.redeem_attendance(NEW,event,OWNER,old_code,OWNER,now),"invalid")
+        status, new_code = s.issue_attendance(NEW,event,OWNER,now+1)
+        self.assertEqual(status,"issued")
+        self.assertEqual(s.redeem_attendance(NEW,event,OWNER,new_code,OWNER,now+1),"ok")
+        self.assertEqual(s.attendance_counts(event), {"checked":2})
+        self.assertEqual(s.issue_attendance(NEW,event,BUYER,now+1),("checked",None))
+        self.assertEqual(self.db.conn.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+
     async def test_duplicate_events_restart_and_replay_idempotence(self):
         row=await self.stage()
         event=self.update("new",uid=2000)

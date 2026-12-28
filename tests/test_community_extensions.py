@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from itertools import count
 import sqlite3
+import re
 import time
 from types import SimpleNamespace as NS
 import unittest
@@ -14,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 from telegram.error import Forbidden, TimedOut
 
 from adkiller.community_extensions import (
-    COMMUNITY_EXTENSION_PATTERN, CommunityExtensions, cmd_community, community_extension_callback,
+    COMMUNITY_EXTENSION_PATTERN, CommunityExtensions, FORMS, cmd_community, community_extension_callback,
 )
 from adkiller.ops_store import OpsStore
 from adkiller.config import AppConfig
@@ -330,6 +331,221 @@ class CommunityExtensionTests(unittest.IsolatedAsyncioTestCase):
         self.bot.get_chat_member.side_effect = member_cancelled
         await self.ext.tick(self.bot, self.now+1)
         self.bot.send_message.assert_not_awaited()
+
+    def attendance_event(self, *, capacity=2, before=30, after=60):
+        self.set("events")
+        s = self.ext.store
+        item = s.add_event(self.chat.id, "线下活动", "", self.now+900, "+08:00",
+                           capacity, 300, 60, self.admin.id, self.now)
+        if before is not None:
+            s.setup_attendance(self.chat.id, item, before, after, self.now)
+        return item
+
+    def last_attendance_code(self):
+        text = self.bot.send_message.await_args.args[1]
+        return re.search(r"一次性核销码：([A-F0-9]{24})", text).group(1)
+
+    async def test_attendance_real_panel_flow_and_private_history(self):
+        item = self.attendance_event(before=None)
+        cid = self.chat.id
+        self.assertIsNone(self.ext.store.attendance(cid, item))  # default off
+        panel = await self.click(self.private, self.admin, f"ce:item:{cid}:events:{item}")
+        buttons = [button.callback_data for row in panel.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard for button in row]
+        self.assertIn(f"ce:in:{cid}:attendance_setup:{item}", buttons)
+        handled, msg = await self.input("attendance_setup", "121｜120", row=item)
+        self.assertTrue(handled)
+        self.assertIn("未能保存", msg.reply_text.await_args.args[0])
+        self.assertIsNone(self.ext.store.attendance(cid, item))
+        # Same ForceReply prompt can be corrected.
+        old = self.ext.pending[(self.admin.id, self.admin.id)]
+        reply = self.message(self.private, text="30｜120", reply_to_message=NS(message_id=old.prompt), from_user=self.admin)
+        self.assertTrue(await self.ext.receive(NS(message=reply, effective_user=self.admin), self.context))
+        self.assertIn("已保存", reply.reply_text.await_args.args[0])
+        await self.click(self.chat, self.user, f"ce:join:{item}")
+        menu = self.message(self.chat)
+        await cmd_community(NS(message=menu, effective_user=self.user), self.context)
+        links = [b.callback_data for row in menu.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertIn("ce:attendance:0", links)
+        listed = await self.click(self.chat, self.user, "ce:attendance:0")
+        linked = listed.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        card = await self.click(self.chat, self.user, linked)
+        button = card.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        self.assertEqual(button, f"ce:claimcode:{item}")
+        claim = await self.click(self.chat, self.user, button)
+        code = self.last_attendance_code()
+        self.assertEqual(self.bot.send_message.await_args.args[0], self.user.id)
+        self.assertTrue(self.bot.send_message.await_args.kwargs["protect_content"])
+        self.assertNotIn(code, claim.answer.await_args.args[0])
+        claim.edit_message_text.assert_not_awaited()
+        row = self.ext.store.attendance_entry(item, self.user.id)
+        self.assertNotIn(code, str(dict(row)))
+        self.assertEqual(row["state"], "issued")
+        self.assertEqual(len(row["code_digest"]), 64)
+
+        handled, msg = await self.input("attendance_redeem", f"{self.user.id}｜{code}", row=item)
+        self.assertTrue(handled)
+        self.assertIn("核销成功", msg.reply_text.await_args.args[0])
+        self.assertNotIn(code, msg.reply_text.await_args.args[0])
+        handled, retry = await self.input("attendance_redeem", f"{self.user.id}｜{code}", row=item)
+        self.assertTrue(handled)
+        self.assertIn("未重复计入", retry.reply_text.await_args.args[0])
+        self.assertEqual(self.ext.store.attendance_counts(item), {"checked": 1})
+        row = self.ext.store.attendance_entry(item, self.user.id)
+        self.assertEqual(row["checked_by"], self.admin.id)
+        self.assertEqual(row["code_digest"], "")
+        log = await self.click(self.private, self.admin, f"ce:attlog:{cid}:events:{item}:0")
+        self.assertIn(f"成员 {self.user.id}", log.edit_message_text.await_args.args[0])
+        self.assertNotIn(code, log.edit_message_text.await_args.args[0])
+        denied = await self.click(self.chat, self.admin, f"ce:attlog:{cid}:events:{item}:0")
+        denied.edit_message_text.assert_not_awaited()
+        # Rebuilding service after restart still retains the exact completed record.
+        self.engine.community_extensions = self.ext = CommunityExtensions(self.engine)
+        status = await self.click(self.chat, self.user, f"ce:astatus:{item}")
+        self.assertIn("已完成", status.answer.await_args.args[0])
+        self.assertEqual(self.ext.store.issue_attendance(cid, item, self.user.id, self.now), ("checked", None))
+
+    async def test_attendance_waitlist_and_cross_scope_do_not_deliver_code(self):
+        s = self.ext.store
+        item = self.attendance_event(capacity=1)
+        cid = self.chat.id
+        second = NS(id=501, is_bot=False)
+        await self.click(self.chat, self.user, f"ce:join:{item}")
+        await self.click(self.chat, second, f"ce:join:{item}")
+        rejected = await self.click(self.chat, second, f"ce:claimcode:{item}")
+        self.assertIn("候补", rejected.answer.await_args.args[0])
+        self.bot.send_message.assert_not_awaited()
+        self.ext.store.set(self.other.id, "events", True)
+        rejected = await self.click(self.other, self.user, f"ce:claimcode:{item}")
+        self.assertIn("不存在", rejected.answer.await_args.args[0])
+        self.bot.send_message.assert_not_awaited()
+        private_other = NS(id=self.user.id, type="private")
+        rejected = await self.click(private_other, self.user, f"ce:claimcode:{item}")
+        self.assertIn("回到对应群", rejected.answer.await_args.args[0])
+        self.assertIsNone(s.attendance_entry(item, second.id))
+
+    async def test_attendance_reissue_and_rsvp_revocation_are_exact(self):
+        s = self.ext.store
+        item = self.attendance_event()
+        cid, uid = self.chat.id, self.user.id
+        await self.click(self.chat, self.user, f"ce:join:{item}")
+        await self.click(self.chat, self.user, f"ce:claimcode:{item}")
+        code = self.last_attendance_code()
+        now = int(time.time())
+        self.assertEqual(s.issue_attendance(cid, item, uid, now+10), ("cooldown", None))
+        newer, new_code = s.issue_attendance(cid, item, uid, now+31)
+        self.assertEqual(newer, "issued")
+        self.assertNotEqual(new_code, code)
+        self.assertEqual(s.redeem_attendance(cid, item, uid, code, self.admin.id, now+32), "invalid")
+        self.assertEqual(s.redeem_attendance(self.other.id, item, uid, new_code, self.admin.id, now+32), "closed")
+        await self.click(self.chat, self.user, f"ce:cancel:{item}")
+        self.assertEqual(s.attendance_entry(item, uid)["state"], "revoked")
+        await self.click(self.chat, self.user, f"ce:join:{item}")
+        self.assertEqual(s.redeem_attendance(cid, item, uid, new_code, self.admin.id, now+32), "invalid")
+        state, third = s.issue_attendance(cid, item, uid, now+33)
+        self.assertEqual(state, "issued")
+        handled, note = await self.input("attendance_revoke", str(uid), row=item)
+        self.assertTrue(handled)
+        self.assertIn("已撤销", note.reply_text.await_args.args[0])
+        self.assertEqual(s.redeem_attendance(cid, item, uid, third, self.admin.id, now+34), "invalid")
+        _, fourth = s.issue_attendance(cid, item, uid, now+35)
+        self.ext.on_leave(cid, uid)
+        self.assertEqual(s.redeem_attendance(cid, item, uid, fourth, self.admin.id, now+36), "invalid")
+
+    async def test_attendance_pause_expiry_disable_and_cancel_revoke(self):
+        s = self.ext.store
+        cid, uid = self.chat.id, self.user.id
+        item = self.attendance_event()
+        s.rsvp(cid, item, uid, "join", self.now)
+        _, code = s.issue_attendance(cid, item, uid, self.now)
+        self.engine.ops_v22.store.set_group_flag(cid, "community", "paused", True)
+        q = await self.click(self.chat, self.user, f"ce:claimcode:{item}")
+        self.assertIn("未开放", q.answer.await_args.args[0])
+        handled, disabled_reply = await self.input("attendance_redeem", f"{uid}｜{code}", row=item)
+        self.assertTrue(handled)
+        self.assertIn("未能保存", disabled_reply.reply_text.await_args.args[0])
+        self.engine.ops_v22.store.set_group_flag(cid, "community", "paused", False)
+        self.set("events", False)  # group event switch revokes old codes
+        self.set("events", True)
+        self.assertEqual(s.redeem_attendance(cid, item, uid, code, self.admin.id, self.now), "invalid")
+        _, code = s.issue_attendance(cid, item, uid, self.now)
+        closes = s.attendance(cid, item)["closes_at"]
+        self.assertEqual(s.redeem_attendance(cid, item, uid, code, self.admin.id, closes), "closed")
+        s.expire_attendance(closes)
+        self.assertEqual(s.attendance_entry(item, uid)["code_digest"], "")
+        # Manual confirmation closes an event even while its original RSVP is still active.
+        item = self.attendance_event()
+        s.rsvp(cid, item, uid, "join", self.now)
+        _, code = s.issue_attendance(cid, item, uid, self.now)
+        q = await self.click(self.private, self.admin, f"ce:attask:{cid}:events:{item}")
+        btn = q.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        q = await self.click(self.private, self.admin, btn)
+        self.assertIn("已关闭", q.answer.await_args.args[0])
+        self.assertEqual(s.redeem_attendance(cid, item, uid, code, self.admin.id, self.now), "closed")
+        item = self.attendance_event()
+        s.rsvp(cid, item, uid, "join", self.now)
+        _, code = s.issue_attendance(cid, item, uid, self.now)
+        self.assertTrue(s.cancel_event(cid, item, self.now))
+        self.assertEqual(s.attendance_entry(item, uid)["state"], "revoked")
+        self.assertEqual(s.redeem_attendance(cid, item, uid, code, self.admin.id, self.now), "closed")
+
+    async def test_attendance_dm_failure_and_admin_rights_loss_fail_closed(self):
+        s = self.ext.store
+        item = self.attendance_event()
+        cid, uid = self.chat.id, self.user.id
+        s.rsvp(cid, item, uid, "join", self.now)
+        self.bot.send_message.side_effect = TimedOut()
+        q = await self.click(self.chat, self.user, f"ce:claimcode:{item}")
+        code = self.last_attendance_code()
+        self.assertIn("失效", q.answer.await_args.args[0])
+        self.assertEqual(s.attendance_entry(item, uid)["state"], "revoked")
+        self.assertEqual(s.redeem_attendance(cid, item, uid, code, self.admin.id, self.now), "invalid")
+        _, current = s.issue_attendance(cid, item, uid, self.now)
+        await self.click(self.private, self.admin, f"ce:in:{cid}:attendance_redeem:{item}")
+        draft = self.ext.pending[(self.admin.id, self.admin.id)]
+        rights = True
+        async def changed(chat, actor):
+            nonlocal rights
+            if actor == uid:
+                rights = False
+            if actor == self.admin.id and not rights:
+                return NS(status="member", user=NS(id=actor, is_bot=False))
+            return await self._get_member(chat, actor)
+        self.bot.get_chat_member.side_effect = changed
+        reply = self.message(self.private, text=f"{uid}｜{current}", reply_to_message=NS(message_id=draft.prompt), from_user=self.admin)
+        self.assertTrue(await self.ext.receive(NS(message=reply, effective_user=self.admin), self.context))
+        self.assertIn("权限", reply.reply_text.await_args.args[0])
+        self.assertEqual(s.attendance_entry(item, uid)["state"], "issued")
+
+    async def test_attendance_expired_private_form_does_not_fall_through(self):
+        self.bot.id = 987
+        msg = self.message(self.private, text="500｜" + "A"*24,
+                           reply_to_message=NS(message_id=99999,text=FORMS["attendance_redeem"],from_user=NS(id=987)),
+                           from_user=self.admin)
+        self.assertTrue(await self.ext.receive(NS(message=msg,effective_user=self.admin),self.context))
+        self.assertIn("已过期",msg.reply_text.await_args.args[0])
+        self.assertNotIn("A"*24,msg.reply_text.await_args.args[0])
+
+    async def test_attendance_concurrent_replies_only_count_once_and_departed_member_denied(self):
+        s = self.ext.store
+        item = self.attendance_event()
+        cid, uid = self.chat.id, self.user.id
+        s.rsvp(cid, item, uid, "join", self.now)
+        _, code = s.issue_attendance(cid, item, uid, self.now)
+        async def left(chat, actor):
+            if actor == uid:
+                return NS(status="left", user=NS(id=actor, is_bot=False))
+            return await self._get_member(chat, actor)
+        self.bot.get_chat_member.side_effect = left
+        handled, denied = await self.input("attendance_redeem", f"{uid}｜{code}", row=item)
+        self.assertTrue(handled)
+        self.assertIn("资格无法验证", denied.reply_text.await_args.args[0])
+        self.assertEqual(s.attendance_counts(item), {"issued": 1})
+        self.bot.get_chat_member.side_effect = self._get_member
+        draft = self.ext.pending[(self.admin.id, self.admin.id)]
+        msgs = [self.message(self.private, text=f"{uid}｜{code}", reply_to_message=NS(message_id=draft.prompt), from_user=self.admin) for _ in range(2)]
+        await asyncio.gather(*(self.ext.receive(NS(message=m, effective_user=self.admin), self.context) for m in msgs))
+        self.assertEqual(s.attendance_counts(item), {"checked": 1})
+        self.assertEqual(sum(m.reply_text.await_count for m in msgs), 1)
 
     async def test_real_guard_defers_onboarding_until_captcha_callback(self):
         with TemporaryDirectory() as temp:

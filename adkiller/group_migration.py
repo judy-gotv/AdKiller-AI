@@ -62,7 +62,7 @@ SPECIAL_CHAT = {"group_settings", "user_stats"}
 GLOBAL = {
     "kv_meta", "action_update_receipts", "forwarded_samples", "ops_rollouts",
     "sample_tasks", "sample_task_prompts", "sample_history_migrations",
-    "community_raffle_entries", "ce_event_users", "ce_notices",
+    "community_raffle_entries", "ce_event_users", "ce_notices", "ce_attendance_config", "ce_attendance_entries",
     "shop_windows", "shop_skus", "shop_bundle_items", "shop_pickup_slots", "shop_order_events",
     "group_migrations", "group_migration_archive",
 }
@@ -320,6 +320,8 @@ class GroupMigrations:
         children = [
             ("community_raffle_entries", "raffle_id", "community_raffles"),
             ("ce_event_users", "event_id", "ce_events"),
+            ("ce_attendance_config", "event_id", "ce_events"),
+            ("ce_attendance_entries", "event_id", "ce_events"),
             ("ce_notices", "event_id", "ce_events"),
             ("shop_windows", "product_id", "community_products"),
             ("shop_skus", "product_id", "community_products"),
@@ -464,6 +466,12 @@ class GroupMigrations:
             if "ce_notices" in tables:
                 self.conn.execute("""UPDATE ce_notices SET state='skipped' WHERE state='queued'
                     AND event_id IN (SELECT id FROM ce_events WHERE chat_id=?)""", (old,))
+            if "ce_attendance_entries" in tables:
+                # Preserve completed attendance by stable event ID; retire every
+                # outstanding source-group code rather than retarget it.
+                self.conn.execute("""UPDATE ce_attendance_entries SET state='revoked',code_digest=''
+                    WHERE state='issued' AND event_id IN
+                    (SELECT id FROM ce_events WHERE chat_id=?)""", (old,))
             if "shop_jobs" in tables:
                 # Keep the already allocated code/orders; make queued sends a
                 # deliberate admin retry, not automated replay.

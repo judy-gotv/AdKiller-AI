@@ -1,9 +1,12 @@
 """Group-scoped persistence for optional Telegram community features."""
 
 from __future__ import annotations
-from .group_migration import unheld_sql
+from .group_migration import held_in_conn, unheld_sql
 
+import hashlib
 import json
+import re
+import secrets
 import sqlite3
 
 SETTINGS = {
@@ -48,6 +51,19 @@ class ExtensionStore:
             UNIQUE(event_id, user_id)
         );
         CREATE INDEX IF NOT EXISTS ce_event_queue ON ce_event_users(event_id, state, id);
+        CREATE TABLE IF NOT EXISTS ce_attendance_config(
+            event_id INTEGER PRIMARY KEY, opens_at INTEGER NOT NULL, closes_at INTEGER NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS ce_attendance_entries(
+            event_id INTEGER NOT NULL, user_id INTEGER NOT NULL, signup_id INTEGER NOT NULL,
+            code_digest TEXT NOT NULL DEFAULT '', issued_at INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('issued','revoked','checked')),
+            checked_at INTEGER, checked_by INTEGER,
+            PRIMARY KEY(event_id,user_id)
+        );
+        CREATE INDEX IF NOT EXISTS ce_attendance_history ON ce_attendance_entries(event_id,state,checked_at,user_id);
+        CREATE INDEX IF NOT EXISTS ce_attendance_pending ON ce_attendance_entries(state,user_id) WHERE state='issued';
         CREATE TABLE IF NOT EXISTS ce_notices(
             id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL,
             attendee_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
@@ -87,6 +103,11 @@ class ExtensionStore:
                 "ON CONFLICT(chat_id) DO UPDATE SET config=excluded.config",
                 (chat, json.dumps(values, ensure_ascii=False)),
             )
+            if key == "events" and not value:
+                self.conn.execute(
+                    "UPDATE ce_attendance_entries SET state='revoked',code_digest='' WHERE state='issued' "
+                    "AND event_id IN (SELECT id FROM ce_events WHERE chat_id=?)", (chat,),
+                )
 
     def resources(self, chat: int):
         return self.conn.execute("SELECT * FROM ce_resources WHERE chat_id=? ORDER BY category,id", (chat,)).fetchall()
@@ -140,6 +161,11 @@ class ExtensionStore:
                 "(SELECT id FROM ce_events WHERE chat_id=?)",
                 (user, chat),
             )
+            self.conn.execute(
+                "UPDATE ce_attendance_entries SET state='revoked',code_digest='' WHERE user_id=? "
+                "AND state='issued' AND event_id IN (SELECT id FROM ce_events WHERE chat_id=?)",
+                (user, chat),
+            )
 
     def accepts(self, chat: int, user: int) -> bool:
         row = self.conn.execute(
@@ -177,10 +203,16 @@ class ExtensionStore:
 
     def cancel_event(self, chat: int, id_: int, now: int) -> bool:
         with self.conn:
-            return self.conn.execute(
+            changed = self.conn.execute(
                 "UPDATE ce_events SET cancelled=1 WHERE id=? AND chat_id=? AND cancelled=0 AND starts_at>?",
                 (id_, chat, now),
             ).rowcount == 1
+            if changed:
+                self.conn.execute(
+                    "UPDATE ce_attendance_entries SET state='revoked',code_digest='' WHERE event_id=? AND state='issued'",
+                    (id_,),
+                )
+            return changed
 
     def counts(self, item: int) -> dict[str, int]:
         return dict(self.conn.execute(
@@ -230,6 +262,10 @@ class ExtensionStore:
                     self.conn.execute(
                         "UPDATE ce_event_users SET state='cancelled',until_at=NULL WHERE id=?", (entry["id"],),
                     )
+                    self.conn.execute(
+                        "UPDATE ce_attendance_entries SET state='revoked',code_digest='' "
+                        "WHERE event_id=? AND user_id=? AND state='issued'", (item, user),
+                    )
                     self._advance_queue(ev, now)
                 return "cancelled"
             if action == "accept":
@@ -253,6 +289,163 @@ class ExtensionStore:
                 "INSERT INTO ce_event_users(event_id,user_id,state) VALUES (?,?,?)", (item, user, next_state),
             )
             return next_state
+
+    # Event attendance: code digests bind the recipient, exact RSVP and original group.
+    # Raw random codes are delivered only in a member's Bot DM, never stored.
+    @staticmethod
+    def _attendance_digest(chat: int, item: int, user: int, signup: int, code: str) -> str:
+        return hashlib.sha256(f"{chat}:{item}:{user}:{signup}:{code.lower()}".encode("ascii")).hexdigest()
+
+    def attendance(self, chat: int, item: int):
+        return self.conn.execute(
+            "SELECT a.*,e.title,e.timezone,e.starts_at,e.cancelled FROM ce_attendance_config a "
+            "JOIN ce_events e ON e.id=a.event_id WHERE e.chat_id=? AND e.id=?",
+            (chat, item),
+        ).fetchone()
+
+    def attendance_events(self, chat: int, now: int, *, admin=False, offset=0):
+        where = "" if admin else " AND a.enabled=1 AND e.cancelled=0 AND a.closes_at>?"
+        return self.conn.execute(
+            "SELECT e.*,a.enabled AS attendance_enabled,a.opens_at,a.closes_at "
+            "FROM ce_attendance_config a JOIN ce_events e ON e.id=a.event_id "
+            "WHERE e.chat_id=?" + where + " ORDER BY e.starts_at " + ("DESC" if admin else "ASC")
+            + ",e.id LIMIT 7 OFFSET ?",
+            (chat, offset) if admin else (chat, now, offset),
+        ).fetchall()
+
+    def setup_attendance(self, chat: int, item: int, before: int, after: int, now: int) -> None:
+        if not (0 <= before <= 120 and 1 <= after <= 1440):
+            raise ValueError("活动前 0–120 分钟、活动后 1–1440 分钟。")
+        with self.conn:
+            ev = self.event(chat, item)
+            if held_in_conn(self.conn, chat) or not ev or ev["cancelled"] or ev["starts_at"] <= now:
+                raise ValueError("活动已开始、取消或不可用，不能设置核销。")
+            current = self.attendance(chat, item)
+            # Once a configured window has opened, do not move its boundaries or
+            # reopen it (including after disable). The event and prior checks survive.
+            if current and current["opens_at"] <= now:
+                raise ValueError("原核销窗口已开始，不可修改或重新开启；仍可查看记录。")
+            opens, closes = ev["starts_at"] - before * 60, ev["starts_at"] + after * 60
+            self.conn.execute(
+                "INSERT INTO ce_attendance_config(event_id,opens_at,closes_at,enabled) VALUES(?,?,?,1) "
+                "ON CONFLICT(event_id) DO UPDATE SET opens_at=excluded.opens_at,closes_at=excluded.closes_at,enabled=1",
+                (item, opens, closes),
+            )
+
+    def disable_attendance(self, chat: int, item: int) -> bool:
+        with self.conn:
+            if held_in_conn(self.conn, chat) or not self.event(chat, item):
+                return False
+            changed = self.conn.execute(
+                "UPDATE ce_attendance_config SET enabled=0 WHERE event_id=? AND enabled=1", (item,)
+            ).rowcount == 1
+            if changed:
+                self.conn.execute(
+                    "UPDATE ce_attendance_entries SET state='revoked',code_digest='' WHERE event_id=? AND state='issued'",
+                    (item,),
+                )
+            return changed
+
+    def attendance_open(self, chat: int, item: int, now: int):
+        if held_in_conn(self.conn, chat) or not self.settings(chat)["events"]:
+            return None
+        cfg = self.attendance(chat, item)
+        return cfg if cfg and cfg["enabled"] and not cfg["cancelled"] and cfg["opens_at"] <= now < cfg["closes_at"] else None
+
+    def attendance_entry(self, item: int, user: int):
+        return self.conn.execute(
+            "SELECT * FROM ce_attendance_entries WHERE event_id=? AND user_id=?", (item, user),
+        ).fetchone()
+
+    def attendance_counts(self, item: int) -> dict:
+        return dict(self.conn.execute(
+            "SELECT state,COUNT(*) FROM ce_attendance_entries WHERE event_id=? GROUP BY state", (item,),
+        ).fetchall())
+
+    def expire_attendance(self, now: int):
+        with self.conn:
+            # Expired codes are invalid regardless of this cleanup; the worker
+            # also erases their digests, preserving confirmed attendance.
+            self.conn.execute(
+                "UPDATE ce_attendance_entries SET state='revoked',code_digest='' "
+                "WHERE state='issued' AND EXISTS "
+                "(SELECT 1 FROM ce_attendance_config a JOIN ce_events e ON e.id=a.event_id "
+                "WHERE a.event_id=ce_attendance_entries.event_id AND (a.closes_at<=? OR a.enabled=0 OR e.cancelled=1)"
+                + unheld_sql(self.conn, "e.chat_id") + ")", (now,),
+            )
+
+    def attendance_history(self, chat: int, item: int, offset=0):
+        return self.conn.execute(
+            "SELECT a.user_id,a.checked_at,a.checked_by FROM ce_attendance_entries a JOIN ce_events e "
+            "ON e.id=a.event_id WHERE e.chat_id=? AND e.id=? AND a.state='checked' "
+            "ORDER BY a.checked_at DESC,a.user_id LIMIT 7 OFFSET ?", (chat, item, offset),
+        ).fetchall()
+
+    def issue_attendance(self, chat: int, item: int, user: int, now: int):
+        # Requests and callbacks may execute concurrently; all checks + digest
+        # rotation happen synchronously in one transaction.
+        if self.conn.in_transaction:
+            return "busy", None
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            cfg = self.attendance_open(chat, item, now)
+            if not cfg:
+                return "closed", None
+            old = self.attendance_entry(item, user)
+            if old and old["state"] == "checked":
+                return "checked", None
+            rsvp = self.event_user(item, user)
+            if not rsvp or rsvp["state"] != "going":
+                return "ineligible", None
+            if old and old["state"] == "issued" and now - old["issued_at"] < 30:
+                return "cooldown", None
+            code = secrets.token_hex(12).upper()
+            digest = self._attendance_digest(chat, item, user, rsvp["id"], code)
+            self.conn.execute(
+                "INSERT INTO ce_attendance_entries(event_id,user_id,signup_id,code_digest,issued_at,state) "
+                "VALUES(?,?,?,?,?,'issued') ON CONFLICT(event_id,user_id) DO UPDATE SET "
+                "signup_id=excluded.signup_id, code_digest=excluded.code_digest, "
+                "issued_at=excluded.issued_at,state='issued' WHERE ce_attendance_entries.state!='checked'",
+                (item, user, rsvp["id"], digest, now),
+            )
+            return "issued", code
+
+    def revoke_attendance(self, chat: int, item: int, user: int, *, expected_digest=None) -> bool:
+        """Revoke an outstanding code, without altering confirmed attendance."""
+        if held_in_conn(self.conn, chat) or not self.event(chat, item):
+            return False
+        with self.conn:
+            where = " AND code_digest=?" if expected_digest is not None else ""
+            args = (item, user, expected_digest) if expected_digest is not None else (item, user)
+            return self.conn.execute(
+                "UPDATE ce_attendance_entries SET state='revoked',code_digest='' "
+                "WHERE event_id=? AND user_id=? AND state='issued'" + where, args,
+            ).rowcount == 1
+
+    def redeem_attendance(self, chat: int, item: int, user: int, code: str, admin: int, now: int):
+        """Single-use atomic consume after the handler's live member/admin checks."""
+        if not re.fullmatch(r"[A-Fa-f0-9]{24}", code):
+            return "invalid"
+        if self.conn.in_transaction:
+            return "busy"
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            cfg = self.attendance_open(chat, item, now)
+            if not cfg:
+                return "closed"
+            prev = self.attendance_entry(item, user)
+            if prev and prev["state"] == "checked":
+                return "checked"
+            rsvp = self.event_user(item, user)
+            if not rsvp or rsvp["state"] != "going" or not prev or prev["signup_id"] != rsvp["id"]:
+                return "invalid"
+            digest = self._attendance_digest(chat, item, user, rsvp["id"], code)
+            changed = self.conn.execute(
+                "UPDATE ce_attendance_entries SET state='checked',code_digest='',checked_by=?,checked_at=? "
+                "WHERE event_id=? AND user_id=? AND signup_id=? AND state='issued' AND code_digest=?",
+                (admin, now, item, user, rsvp["id"], digest),
+            ).rowcount
+            return "ok" if changed == 1 else "invalid"
 
     def active_events(self, now: int):
         return self.conn.execute(

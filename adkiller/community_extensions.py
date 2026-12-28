@@ -40,6 +40,9 @@ DATE_HELP = "YYYY-MM-DD HH:MM +08:00（也可填其他明确的 UTC 时区偏移
 FORMS = {
     "resource": "请回复 2–3 行：\n分类｜标题\n正文\n关键词｜冷却秒数（可选；15–3600 秒）\n留空关键词表示仅显示在资料库。正文可用 \\n 表示换行。",
     "event": f"请回复 4 行：\n标题\n开始时间：{DATE_HELP}\n{CAPACITY_HELP}\n简短简介（可选）。",
+    "attendance_setup": "请回复核销窗口：开始前分钟数（0–120）｜开始后分钟数（1–1440）。例如 30｜120。到达窗口后才可领取核销码，原活动报名不变。",
+    "attendance_redeem": "请现场核对持码人 Telegram 账号 ID（应与本人 Bot 私聊显示的 ID 一致），在此私聊回复：成员数字 ID｜24 位核销码。每人仅核销一次。仅确认真实到场，禁止代签或公开核销码。",
+    "attendance_revoke": "请回复要撤销当前未使用核销码的成员数字 ID。已核销记录不会修改；该成员仍可在窗口内重新领取。",
     "announcement": f"请回复 3 行：\n发送时间：{DATE_HELP}\n置顶时长（0–10080 分钟；0=不置顶）\n公告正文（可多行）。",
     "badge": "请回复 2–3 行：\n群成员数字 ID\n徽章名称\n简短理由（可选）。",
     "title": "请回复欢迎卡标题（最多 70 字）；输入 - 恢复默认。",
@@ -164,7 +167,7 @@ class CommunityExtensions:
         if not self._known(chat):
             return False
         member = await self._member(bot, chat, actor)
-        if member is None:
+        if member is None or not self._known(chat):
             return False
         if member.status == ChatMemberStatus.OWNER:
             return True
@@ -368,6 +371,8 @@ class CommunityExtensions:
         ):
             if live and values[feature]:
                 rows.append([_button(title, action)])
+        if live and values["events"] and self.store.attendance_events(chat, int(time.time())):
+            rows.append([_button("🎟 活动签到／领取核销码", "ce:attendance:0")])
         if self.points.enabled(chat):
             rows.append([_button(POINTS_TITLE, "ce:pm:home")])
         if live and values["onboarding"]:
@@ -434,6 +439,7 @@ class CommunityExtensions:
         elif page == "events":
             text += "\n报名人数不含待确认的候补。候补名额限时预留，确认后计入报名。"
             rows.append([_button("安排活动", f"ce:in:{chat}:event:0")])
+            rows.append([_button("活动核销管理／历史", f"ce:attl:{chat}:events:0")])
             options = [(r["id"], f"{r['title']} · {_when(r['starts_at'], r['timezone'])}") for r in self.store.events(chat, int(time.time()))]
         elif page == "announcements":
             text += "\n在目标话题内打开面板可安排话题公告；在私聊配置则发送到群的默认话题。超过计划后两分钟不补发。"
@@ -498,7 +504,31 @@ class CommunityExtensions:
                 f"🗓 {row['title']}\n{_when(row['starts_at'], row['timezone'])}\n{row['details']}\n"
                 f"报名 {counts.get('going', 0)}/{row['capacity']} · 候补 {counts.get('waiting', 0)} · 待确认 {counts.get('offered', 0)}"
             )
-            rows = [] if row["cancelled"] else [[_button("取消活动", f"ce:ask:{chat}:{page}:{id_}")]]
+            now = int(time.time())
+            rows = [] if row["cancelled"] or row["starts_at"] <= now else [[_button("取消活动", f"ce:ask:{chat}:{page}:{id_}")]]
+            cfg = self.store.attendance(chat, id_)
+            if cfg:
+                stats = self.store.attendance_counts(id_)
+                window = self.store.attendance_open(chat, id_, now) and self.enabled(chat, "events")
+                text += (
+                    f"\n\n🎟 到场核销：{'进行中' if window else '未开放／已关闭'}"
+                    f"\n窗口：{_when(cfg['opens_at'], cfg['timezone'])} — {_when(cfg['closes_at'], cfg['timezone'])}"
+                    f"\n已核销 {stats.get('checked', 0)} 人"
+                    + (f" · 待核销码 {stats.get('issued', 0)} 个" if window else "")
+                    + "\n核销记录独立于报名，关闭或取消后仍保留已核销的记录。未核销码不代表已到场。"
+                )
+                if window:
+                    rows.append([_button("核对并核销", f"ce:in:{chat}:attendance_redeem:{id_}"),
+                                 _button("撤销未使用码", f"ce:in:{chat}:attendance_revoke:{id_}")])
+                if cfg["enabled"]:
+                    rows.append([_button("关闭活动核销", f"ce:attask:{chat}:events:{id_}")])
+                rows.append([_button("查看核销记录（私聊）", f"ce:attlog:{chat}:events:{id_}:0")])
+            else:
+                text += "\n\n🎟 活动到场核销：未设置（默认关闭）。"
+            if not row["cancelled"] and row["starts_at"] > now and (not cfg or cfg["opens_at"] > now):
+                rows.append([_button("设置／开启到场核销", f"ce:in:{chat}:attendance_setup:{id_}")])
+            if cfg:
+                rows.append([_button("返回核销管理／历史", f"ce:attl:{chat}:events:0")])
         elif page == "announcements":
             row = next((r for r in self.store.announcements(chat) if r["id"] == id_), None)
             if row is None:
@@ -547,6 +577,7 @@ class CommunityExtensions:
         feature = {
             "resource": "resources", "event": "events", "announcement": "announcements",
             "badge": "badges", "contact": "transparency", "rules": "onboarding",
+            "attendance_setup": "events", "attendance_redeem": "events", "attendance_revoke": "events",
         }.get(field, "points" if field.startswith("points_") else "welcome")
         self.pending[identity] = InputDraft(
             secrets.token_hex(6), feature, field, target, actor, query.message.chat.id,
@@ -571,6 +602,15 @@ class CommunityExtensions:
         identity = (msg.chat.id, user.id)
         draft = self.pending.get(identity)
         if draft is None or draft.origin != msg.chat.id or msg.reply_to_message.message_id != draft.prompt:
+            # A stale reply to an exact attendance prompt must not become a
+            # different owner's pending setting or forwarded-sample diagnostic.
+            quoted = msg.reply_to_message
+            bot_id = getattr(context.bot, "id", None)
+            if (bot_id is not None and getattr(getattr(quoted, "from_user", None), "id", None) == bot_id
+                    and getattr(quoted, "text", None) in (
+                        FORMS["attendance_setup"], FORMS["attendance_redeem"], FORMS["attendance_revoke"])):
+                await msg.reply_text("活动核销输入已过期或被替换，请从活动详情重新打开。")
+                return True
             return False
         if not await self._allowed(context.bot, draft.chat, user.id):
             self.pending.pop(identity, None)
@@ -588,7 +628,8 @@ class CommunityExtensions:
                 self.pending[identity] = draft
             await msg.reply_text(f"未能保存：{exc}\n请继续回复原输入提示重试。")
             return True
-        text, markup = self._admin_render(draft.chat, draft.feature)
+        detail = self._admin_item(draft.chat, "events", draft.row) if draft.field.startswith("attendance_") else None
+        text, markup = detail or self._admin_render(draft.chat, draft.feature)
         await msg.reply_text(f"{notice}\n\n{text}", reply_markup=markup, link_preview_options=NO_PREVIEW)
         return True
 
@@ -624,6 +665,38 @@ class CommunityExtensions:
                 _number(remind, 0, 10080)*60, author, now,
             )
             return "活动已保存，可在群内 /community 的活动日历报名。"
+        if field == "attendance_setup":
+            before, after = _columns(raw.strip(), 2)
+            self.store.setup_attendance(chat, draft.row, _number(before, 0, 120), _number(after, 1, 1440), now)
+            return "✅ 已保存此活动核销窗口。仅在本群活动功能及运营试点开启且窗口有效时使用。"
+        if field == "attendance_revoke":
+            uid = _number(raw.strip(), 1, 2**52-1)
+            if not self.store.revoke_attendance(chat, draft.row, uid):
+                raise ValueError("没有该成员可撤销的未使用码；已核销记录不会修改。")
+            return "✅ 当前未使用核销码已撤销。该成员仍可在窗口内重新领取。"
+        if field == "attendance_redeem":
+            uid_raw, code = _columns(raw.strip(), 2)
+            uid = _number(uid_raw, 1, 2**52-1)
+            if not re.fullmatch(r"[A-Fa-f0-9]{24}", code):
+                raise ValueError("核销码应为 24 位十六进制字符。")
+            if not self.enabled(chat, "events") or not self.store.attendance_open(chat, draft.row, now):
+                raise ValueError("本群活动核销当前未开放、已暂停或已超过窗口。")
+            member = await self._member(bot, chat, uid)
+            if member is None or getattr(getattr(member, "user", None), "is_bot", False):
+                raise ValueError("该成员身份或当前群成员资格无法验证，请核对并重试。")
+            # Admin authority and group/pilot can change while awaiting the live lookup.
+            if not await self._allowed(bot, chat, author) or not self.enabled(chat, "events"):
+                raise ValueError("你的管理员权限或群运营设置已改变。")
+            result = self.store.redeem_attendance(chat, draft.row, uid, code, author, int(time.time()))
+            if result == "ok":
+                return f"✅ 成员 {uid} 到场核销成功；已永久记录本次签到，不会重复计入。"
+            if result == "checked":
+                return "该成员已核销；未重复计入。"
+            if result == "closed":
+                raise ValueError("核销窗口已关闭。")
+            if result == "busy":
+                raise ValueError("数据库操作忙，请稍后重试。")
+            raise ValueError("核销码无效、已撤销，或与该成员的有效报名不匹配。请让成员从私聊查看或重新领取。")
         if field == "announcement":
             if len(lines) < 3:
                 raise ValueError("请填写发送时间、置顶时长和公告正文。")
@@ -680,6 +753,111 @@ class CommunityExtensions:
             return "欢迎卡已保存，可点「查看实际预览」。"
         raise ValueError("未知字段。")
 
+    def _attendance_list(self, chat, *, admin, offset=0):
+        records = self.store.attendance_events(chat, int(time.time()), admin=admin, offset=offset)
+        rows = []
+        for row in records[:6]:
+            label = f"{row['title']} · {_when(row['starts_at'], row['timezone'])}"
+            callback = f"ce:item:{chat}:events:{row['id']}" if admin else f"ce:acard:{row['id']}"
+            rows.append([_button(label[:70], callback)])
+        prefix = f"ce:attl:{chat}:events" if admin else "ce:attendance"
+        pages = []
+        if offset:
+            pages.append(_button("上一页", f"{prefix}:{max(0, offset-6)}"))
+        if len(records) > 6:
+            pages.append(_button("下一页", f"{prefix}:{offset+6}"))
+        if pages:
+            rows.append(pages)
+        rows.append([_button("返回", f"ce:f:{chat}:events:0" if admin else "ce:home")])
+        title = "🎟 活动核销管理／历史" if admin else "🎟 活动签到"
+        return title + ("\n选择活动查看核销窗口及记录。" if records else "\n暂无可用活动。"), _markup(rows)
+
+    def _attendance_log(self, chat, item, offset):
+        cfg = self.store.attendance(chat, item)
+        if cfg is None:
+            return None
+        records = self.store.attendance_history(chat, item, offset)
+        lines = [
+            f"🎟 {cfg['title']} · 已核销记录（私聊）",
+            f"累计核销 {self.store.attendance_counts(item).get('checked', 0)} 人。"
+        ]
+        lines.extend(
+            f"成员 {row['user_id']} · {_when(row['checked_at'], cfg['timezone'])} · 管理员 {row['checked_by']}"
+            for row in records[:6]
+        )
+        if not records:
+            lines.append("暂无记录。")
+        rows = []
+        pages = []
+        if offset:
+            pages.append(_button("上一页", f"ce:attlog:{chat}:events:{item}:{max(0, offset-6)}"))
+        if len(records) > 6:
+            pages.append(_button("下一页", f"ce:attlog:{chat}:events:{item}:{offset+6}"))
+        if pages:
+            rows.append(pages)
+        rows.append([_button("返回活动", f"ce:item:{chat}:events:{item}")])
+        return "\n".join(lines), _markup(rows)
+
+    def _attendance_card(self, chat, item):
+        cfg = self.store.attendance(chat, item)
+        if cfg is None or cfg["cancelled"] or not cfg["enabled"]:
+            return None
+        now = int(time.time())
+        text = (
+            f"🎟 {cfg['title']} · 到场签到\n"
+            f"{_when(cfg['opens_at'], cfg['timezone'])} — {_when(cfg['closes_at'], cfg['timezone'])}\n\n"
+            "只有已确认报名并仍在群内的真实成员，才能在窗口内私聊领取一次性核销码。"
+            "请现场向管理员展示本人账号 ID 和核销码，不要发到群里；只有管理核销成功才算到场。"
+        )
+        rows = []
+        if self.store.attendance_open(chat, item, now):
+            rows.append([_button("向本人私聊领取／重领核销码", f"ce:claimcode:{item}")])
+        rows.append([_button("查看我的核销状态", f"ce:astatus:{item}")])
+        rows.append([_button("返回签到活动列表", "ce:attendance:0")])
+        return text, _markup(rows)
+
+    async def _claim_attendance(self, query, bot, chat, actor, item):
+        if not self._rate(chat, f"event-code:{actor}", 5):
+            await query.answer("请稍等后重试。", show_alert=True)
+            return
+        member = await self._member(bot, chat, actor)
+        now = int(time.time())
+        if (member is None or getattr(getattr(member, "user", None), "is_bot", False)
+                or not self.enabled(chat, "events")):
+            await query.answer("成员资格无法核实，或活动功能已暂停。", show_alert=True)
+            return
+        cfg = self.store.attendance_open(chat, item, now)
+        status, code = self.store.issue_attendance(chat, item, actor, now)
+        if not cfg or status != "issued":
+            labels = {
+                "closed": "当前不在核销窗口，或活动已取消／暂停。",
+                "checked": "你已核销；无需再次领取。",
+                "ineligible": "仅已确认报名的成员可以领取，候补不计入。",
+                "cooldown": "已领取过核销码；请查阅私聊，30 秒后可重新领取。",
+                "busy": "系统繁忙，请稍后再试。",
+            }
+            await query.answer(labels.get(status, labels["closed"]), show_alert=True)
+            return
+        entry = self.store.attendance_entry(item, actor)
+        # Migration may freeze the group while the DM is in flight. Track
+        # this operation so migration confirmation cannot race delivery.
+        with migration_io(self.engine, chat):
+            try:
+                await bot.send_message(
+                    actor, f"🎟 活动：{cfg['title']}\n成员 ID：{actor}\n一次性核销码：{code}\n"
+                    f"截止：{_when(cfg['closes_at'], cfg['timezone'])}\n"
+                    "现场向管理员展示，并确认是你本人。请勿公开、转发或代签；重新领取会使旧码失效。"
+                    "只有管理员实际核销才算到场。",
+                    protect_content=True, link_preview_options=NO_PREVIEW,
+                )
+            except TelegramError:
+                # Even an ambiguous transport failure cannot leave a usable
+                # code in a possibly delivered, unacknowledged DM.
+                self.store.revoke_attendance(chat, item, actor, expected_digest=entry["code_digest"])
+                await query.answer("私聊发送未确认，生成的码已失效。请先私聊 Bot 发送 /start，再重新领取。", show_alert=True)
+                return
+        await query.answer("已发到你的 Bot 私聊；群里不会显示核销码。", show_alert=True)
+
     async def _admin_callback(self, query, bot, parts):
         action, parsed = parts[1], parts[2:]
         actor = query.from_user.id
@@ -688,7 +866,9 @@ class CommunityExtensions:
             return
         target = int(parsed[0])
         private = query.message.chat.type == ChatType.PRIVATE
-        if (not private and query.message.chat.id != target) or not await self._allowed(bot, target, actor):
+        if ((private and query.message.chat.id != actor)
+                or (not private and query.message.chat.id != target)
+                or not await self._allowed(bot, target, actor)):
             await query.answer("需要本群管理员权限。", show_alert=True)
             return
         if not private:
@@ -736,6 +916,9 @@ class CommunityExtensions:
             await query.answer("此面板已失效。")
             return
         if action == "in" and field in FORMS:
+            if field.startswith("attendance_") and not self.store.event(target, row):
+                await query.answer("活动不存在。", show_alert=True)
+                return
             await self._prompt(query, bot, target, actor, field, row)
             return
         if action == "t":
@@ -755,7 +938,37 @@ class CommunityExtensions:
         if field not in FEATURES:
             await query.answer("此面板已失效。")
             return
-        if action == "f":
+        if action == "attl" and field == "events":
+            await query.answer()
+            await self._edit(query, *self._attendance_list(target, admin=True, offset=min(row, 100000)))
+        elif action == "attlog" and field == "events":
+            try:
+                offset = _number(parsed[3], 0, 100000)
+            except (ValueError, IndexError):
+                await query.answer("记录入口已失效。", show_alert=True)
+                return
+            view = self._attendance_log(target, row, offset)
+            if view is None:
+                await query.answer("活动不存在或未设置核销。", show_alert=True)
+                return
+            await query.answer()
+            await self._edit(query, *view)
+        elif action == "attask" and field == "events":
+            if not self.store.attendance(target, row):
+                await query.answer("活动不存在或未设置核销。", show_alert=True)
+                return
+            await query.answer()
+            await self._edit(
+                query, "确认关闭此活动核销？全部未使用码将失效；已核销记录保留。窗口开始后无法重新开启。",
+                _markup([[_button("确认关闭", f"ce:attoff:{target}:events:{row}"),
+                          _button("返回", f"ce:item:{target}:events:{row}")]]),
+            )
+        elif action == "attoff" and field == "events":
+            done = self.store.disable_attendance(target, row)
+            await query.answer("已关闭核销，未使用码已失效。" if done else "活动核销已改变或不存在。", show_alert=True)
+            view = self._admin_item(target, "events", row) or self._admin_render(target, "events")
+            await self._edit(query, *view)
+        elif action == "f":
             await query.answer()
             await self._edit(query, *self._admin_render(target, field, min(96, row)))
         elif action == "item":
@@ -838,6 +1051,9 @@ class CommunityExtensions:
         buttons = [[_button("报名／加入候补", f"ce:join:{row['id']}"), _button("取消报名", f"ce:cancel:{row['id']}")],
                    [_button("查看我的状态", f"ce:status:{row['id']}"), _button("确认候补名额", f"ce:accept:{row['id']}")],
                    [_button("返回活动列表", "ce:events:0")]]
+        cfg = self.store.attendance(row["chat_id"], row["id"])
+        if cfg and cfg["enabled"] and not cfg["cancelled"]:
+            buttons.insert(-1, [_button("🎟 到场签到窗口", f"ce:acard:{row['id']}")])
         return text, _markup(buttons)
 
     async def callback(self, query, bot):
@@ -855,7 +1071,8 @@ class CommunityExtensions:
         if action == "previewonly":
             await query.answer("这是私聊预览；不会执行任何群操作。", show_alert=True)
             return
-        if action in ("admin", "preview", "pal", "in", "t", "f", "item", "ask", "rm"):
+        if action in ("admin", "preview", "pal", "in", "t", "f", "item", "ask", "rm",
+                       "attl", "attlog", "attask", "attoff"):
             await self._admin_callback(query, bot, parts)
             return
         from_dm = msg.chat.type == ChatType.PRIVATE
@@ -869,7 +1086,7 @@ class CommunityExtensions:
         else:
             await query.answer("仅群聊可用。", show_alert=True)
             return
-        if not self._pilot(target) or not await self._member(bot, target, actor):
+        if not self._pilot(target) or not await self._member(bot, target, actor) or not self._pilot(target):
             await query.answer("本群未开放此功能，或你已不在该群。", show_alert=True)
             return
         values = self.store.settings(target)
@@ -927,6 +1144,40 @@ class CommunityExtensions:
             badges = self.store.badges(target, actor)
             labels = "、".join(row["label"] for row in badges)
             await query.answer(("🏅 你的徽章：" + labels)[:195] if badges else "你还没有群贡献徽章。", show_alert=True)
+        elif action == "attendance" and values["events"]:
+            try:
+                offset = _number(parts[2], 0, 100000)
+            except (ValueError, IndexError):
+                offset = 0
+            await query.answer()
+            await self._edit(query, *self._attendance_list(target, admin=False, offset=offset))
+        elif action in ("acard", "claimcode", "astatus") and values["events"]:
+            try:
+                item = _number(parts[2], 1, 2**53-1)
+            except (ValueError, IndexError):
+                await query.answer("活动不存在。", show_alert=True)
+                return
+            if not self.store.attendance(target, item):
+                await query.answer("活动不存在或未设置核销。", show_alert=True)
+                return
+            if action == "claimcode":
+                await self._claim_attendance(query, bot, target, actor, item)
+            elif action == "astatus":
+                entry = self.store.attendance_entry(item, actor)
+                if entry and entry["state"] == "checked":
+                    notice = "✅ 你已完成活动到场核销，无需再次领取。"
+                elif self.store.attendance_open(target, item, int(time.time())):
+                    notice = "已领取核销码，请查阅 Bot 私聊。" if entry and entry["state"] == "issued" else "尚未核销；符合资格可领取核销码。"
+                else:
+                    notice = "尚未核销；核销窗口未开放、已关闭或已暂停。"
+                await query.answer(notice, show_alert=True)
+            else:
+                view = self._attendance_card(target, item)
+                if view is None:
+                    await query.answer("活动已取消或核销已关闭。", show_alert=True)
+                    return
+                await query.answer()
+                await self._edit(query, *view)
         elif action in ("event", "join", "cancel", "accept", "status", "offer") and values["events"]:
             await self._event_callback(query, target, actor, action, parts)
         else:
@@ -966,6 +1217,7 @@ class CommunityExtensions:
         # Explicit timestamps are a deterministic test/operational seam. Normal runs recheck time
         # after Telegram I/O to avoid sending a message that expired during a slow network request.
         current = (lambda: int(time.time())) if now is None else (lambda: now)
+        self.store.expire_attendance(current())
         for event in self.store.active_events(current()):
             if self.enabled(event["chat_id"], "events"):
                 self.store.prepare_notices(event, current())
