@@ -638,7 +638,8 @@ class SampleActions:
             result = await self.engine.enforce_action(bot, msg, current, action=action,
                       trigger_type=("ai_vision" if verdict.used_vision else "ai_text") if action=="ban" else "gray_zone",
                       score=score, reason=reason, xray=xray, profile=profile, exact_sample=True, sample_progress=progress,
-                      cache_revision=cache_revision)
+                      cache_revision=cache_revision,
+                      retry_requester=requester, retry_revalidate=revalidate)
             result = result or "未完成操作；请人工复核"
         except Exception:
             result = "执行异常，结果不确定；请人工复核，不自动重试"

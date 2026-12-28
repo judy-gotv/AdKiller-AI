@@ -470,6 +470,33 @@ def build_budget_view(engine: GuardEngine, gs: GroupSettings, *, notice=""):
     return text, InlineKeyboardMarkup(rows)
 
 
+def build_rate_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, InlineKeyboardMarkup]:
+    service = engine.moderation_rate
+    cid = gs.chat_id
+    enabled, _ = service.preference(cid)
+    stats = service.stats(cid)
+    text = (
+        f"⏱ Telegram 限流处理 · {gs.chat_title or cid}\n"
+        f"短时安全重试：{'开启' if enabled else '关闭'}\n"
+        f"当前本群排队：{service.waiting(cid)}/3；全局处置冷却剩余约 {service.remaining()} 秒\n"
+        f"累计明确限流拒绝：{stats['limited']}；入队：{stats['queued']}\n"
+        f"实际重试：{stats['retried']}；重试确认成功：{stats['recovered']}\n"
+        f"冷却后首发：{stats['deferred_sent']}；确认成功：{stats['deferred_succeeded']}\n"
+        f"不重试/取消/到期：{stats['suppressed']}；延迟发送未成功：{stats['retry_failed']}；结果未确认：{stats['unknown']}\n\n"
+        "仅对自动审核、样本查杀的原消息删除及绑定原消息提醒进行短时安全重试；"
+        "明确 RetryAfter 才可重试一次。队列等待最多 15 秒，核验消息版本/身份/权限/配置后发送。"
+        "转发样本须额外核验来源和申请人权限。"
+        "封禁、禁言、频道、历史消息、手动处置及其他模块不自动重放；"
+        "结果未知的操作请人工复核。限流期间无法安全执行会停止，关掉开关仍遵守已知限流。"
+        "累计统计保存在数据库；队列仅在运行中有效，重启清空且不自动执行。"
+    )
+    rows = [[InlineKeyboardButton("关闭短时安全重试" if enabled else "开启短时安全重试",
+                                  callback_data=f"cfg:rate_toggle:{cid}")],
+            [InlineKeyboardButton("刷新", callback_data=f"cfg:rate_menu:{cid}"),
+             InlineKeyboardButton("返回", callback_data=f"cfg:open:{cid}")]]
+    return text, InlineKeyboardMarkup(rows)
+
+
 def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, InlineKeyboardMarkup]:
     m = engine.storage.get_today_metrics(gs.chat_id)
     trusted = engine.storage.trusted_count(gs.chat_id)
@@ -645,6 +672,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             ],
             [InlineKeyboardButton("📊 AI 安全与预算 ▸",callback_data=f"cfg:budget_menu:{cid}"),
              InlineKeyboardButton("♻️ 审核缓存 ▸",callback_data=f"cfg:cache_menu:{cid}")],
+            [InlineKeyboardButton("⏱ Telegram 限流处理 ▸",callback_data=f"cfg:rate_menu:{cid}")],
             [
                 InlineKeyboardButton(
                     f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'} ▸",
@@ -2490,6 +2518,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             [InlineKeyboardButton("♻️ 本群缓存立即失效", callback_data=f"cfg:cache_clear:{cid}")],
             [InlineKeyboardButton("⬅️ 返回", callback_data=f"cfg:open:{cid}")],
         ])
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except TelegramError:
+            pass
+        return
+    elif action in ("rate_menu", "rate_toggle"):
+        # Require live Telegram rights for this safety control (not global-owner bypass).
+        from .guard import _extract_member_rights
+        try:
+            rights = _extract_member_rights(await context.bot.get_chat_member(cid, user.id))
+        except TelegramError:
+            await query.answer("权限查询失败，未修改限流设置", show_alert=True)
+            return
+        if not rights.satisfies(require_delete=True, require_restrict=True):
+            await query.answer("仅本群有删除及限制权限的真实管理员可查看或修改", show_alert=True)
+            return
+        if action == "rate_toggle":
+            enabled = engine.moderation_rate.toggle(cid)
+            await query.answer(f"已{'开启' if enabled else '关闭'}短时安全重试")
+        else:
+            await query.answer("Telegram 限流处理")
+        text,markup = build_rate_view(engine, gs)
         try:
             await query.edit_message_text(text, reply_markup=markup)
         except TelegramError:
