@@ -677,6 +677,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             [InlineKeyboardButton("📊 AI 安全与预算 ▸",callback_data=f"cfg:budget_menu:{cid}"),
              InlineKeyboardButton("♻️ 审核缓存 ▸",callback_data=f"cfg:cache_menu:{cid}")],
             [InlineKeyboardButton("⏱ Telegram 限流处理 ▸",callback_data=f"cfg:rate_menu:{cid}")],
+            [InlineKeyboardButton("🔎 漏杀原因查询 ▸", callback_data=f"cfg:diagnosis_menu:{cid}")],
             [
                 InlineKeyboardButton(
                     f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'} ▸",
@@ -2498,6 +2499,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if action == "open":
         engine.clear_admin_input_state(panel_chat_id, user.id)
         toast = "已打开面板"
+    elif action in ("diagnosis_menu", "diagnosis_toggle"):
+        from .review_diagnosis import view
+        if action == "diagnosis_toggle":
+            on = not engine.diagnosis.state(cid)[0]
+            engine.diagnosis.set(cid, on)
+            notice = "✅ 已开启后续诊断记录。" if on else "✅ 已关闭并清除本群诊断记录。"
+        else:
+            notice = ""
+        text, markup = view(engine,cid,notice)
+        await query.answer("已更新" if notice else "诊断设置")
+        try:
+            await query.edit_message_text(text,reply_markup=markup)
+        except TelegramError:
+            pass
+        return
     elif action in ("cache_menu", "cache_clear"):
         if action == "cache_clear":
             engine.invalidate_audit_cache(cid)

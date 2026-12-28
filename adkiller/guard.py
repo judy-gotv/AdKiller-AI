@@ -40,6 +40,7 @@ from .audit_cache import AuditCacheRevisions, CacheRevision
 from .moderation_v22 import ModerationV22, extract_image_signals, media_support, pilot_moderation
 from .moderation_rate import ModerationRateLimiter, RateActionSkipped, RateActionUncertain, RetryProof, is_definite_rejection
 from .order import MessageOrder
+from .review_diagnosis import DiagnosisStore, current_decision
 from .review_lifecycle import ReviewObservation, ReviewSuperseded, actor_of, timestamp
 from .rules import evaluate_basic_rules
 from .storage import GroupSettings, Storage
@@ -503,6 +504,7 @@ class GuardEngine:
         self.group_migrations = GroupMigrations(self)
         self.llm = llm
         self.ai_usage = AIUsageStore(storage.conn)
+        self.diagnosis = DiagnosisStore(storage.conn)
         self.llm.usage_store = self.ai_usage
         self.llm.vision_permission = self._vision_permission
         self.cas = CASChecker(api_key=getattr(cfg, "cas_api_key", ""))
@@ -2300,6 +2302,7 @@ class GuardEngine:
             kind, reason = "ai_conflict", "AI 裁决矛盾，复核未通过，暂停自动处罚"
         else:
             kind, reason = "ai_budget", "本群今日 AI 请求／Token 预算不足，暂停语义处罚"
+        self._decision_mark(kind)
         if kind == "ai_conflict":
             self.storage.inc_metric(cid, "ai_errors")
         if reserved_first:
@@ -2328,19 +2331,46 @@ class GuardEngine:
         label = "关联频道" if kind == "linked" else "管理员身份"
         if not gs.dry_run:
             self._queue_review(msg, "identity_lookup", f"无法核实{label}，暂停自动处置")
+        self._decision_mark("identity_unknown")
         await self._review_alert(bot, msg, kind, f"无法核实{label}，已暂停处置此消息")
+
+    def _decision_mark(self, stage=None, **fields):
+        receipt = current_decision.get()
+        if receipt is not None:
+            receipt.mark(stage, **fields)
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         with self.order.observing(update) as obs:
             async with self.order.turn(update.edited_message or update.message):
                 if obs and not obs.accepted:
                     return
+                receipt = None
+                try:
+                    active = self._active_review_token()
+                    if active and self.is_group_allowed(active.chat_id) and not group_held(self, active.chat_id):
+                        receipt = self.diagnosis.begin(active)
+                except sqlite3.Error:
+                    logger.warning("诊断记录暂不可用，继续原审核")
+                var_token = current_decision.set(receipt)
                 try:
                     await self._select_message(update, context)
+                    if receipt and receipt.stage in ("pending", "ai_pending"):
+                        receipt.mark("unknown")
                 except ReviewSuperseded:
+                    self._decision_mark("superseded")
                     token = self._active_review_token()
                     self.storage.review_lifecycle.count_superseded(token)
                     logger.info("旧审核安全跳过：群 %s，消息 %s", token.chat_id if token else "?", token.message_id if token else "?")
+                except BaseException:
+                    self._decision_mark("interrupted")
+                    raise
+                finally:
+                    current_decision.reset(var_token)
+                    if receipt:
+                        try:
+                            self.diagnosis.save(receipt)
+                        except sqlite3.Error:
+                            logger.warning("诊断记录未保存，不影响原审核")
 
     async def _select_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         is_edited = update.edited_message is not None
@@ -2355,23 +2385,29 @@ class GuardEngine:
         # Skip ONLY commands that were actually authorized & handled in group 0!
         # Rejected non-admin commands (e.g. spammer typing "/config 广告") continue through moderation!
         if not is_edited and self.consume_handled_command(msg.chat.id, msg.message_id):
+            self._decision_mark("command")
             return
 
         # A plain Telegram start command or deep link is not a moderation sample.
         if _PLAIN_START_RE.fullmatch((msg.text or "").strip()) and all(
             ent.type == MessageEntity.BOT_COMMAND for ent in (msg.entities or ())
         ):
+            self._decision_mark("command")
             return
 
         gs = self.get_group_settings(msg.chat.id, msg.chat.title or "")
         cache_revision = self.audit_cache_revision(msg.chat.id)
+        self._decision_mark(threshold=gs.spam_score, trial=gs.dry_run)
         if not gs.enabled:
+            self._decision_mark("paused")
             return
         if is_edited and not gs.check_edited:
+            self._decision_mark("edit_off")
             return
 
         user = msg.from_user
         if user and user.id == context.bot.id:
+            self._decision_mark("bot_self")
             return
 
         # ---- Configurable Per-Group Exemption / Bypass Checks ----
@@ -2396,8 +2432,10 @@ class GuardEngine:
         )
 
         if is_own_group_anon and gs.exempt_anon_admin:
+            self._decision_mark("anon_admin")
             return
         if is_linked_channel and gs.exempt_linked_channel:
+            self._decision_mark("linked")
             return
         if not user and not is_channel_speaker and not is_own_group_anon and not is_linked_channel:
             return
@@ -2405,6 +2443,7 @@ class GuardEngine:
         # External (non-linked) channel speaker policy: allow | ai (default) | ban
         if is_channel_speaker:
             if gs.external_channel_mode == "allow":
+                self._decision_mark("channel_allow")
                 return
             if gs.external_channel_mode == "ban":
                 xray = extract_xray(msg, is_edited=is_edited)
@@ -2424,6 +2463,7 @@ class GuardEngine:
 
         if user and not is_channel_speaker and not is_own_group_anon and not is_linked_channel:
             if gs.exempt_owners and self.is_owner(user.id):
+                self._decision_mark("owner")
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                 return
             if gs.exempt_admins:
@@ -2435,9 +2475,11 @@ class GuardEngine:
                     await self._defer_identity(context.bot, msg, gs, is_edited, "admin")
                     return
                 if admin:
+                    self._decision_mark("admin")
                     await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                     return
             if gs.exempt_trusted and self.storage.is_trusted(msg.chat.id, user.id):
+                self._decision_mark("trusted")
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                 return
 
@@ -2449,6 +2491,7 @@ class GuardEngine:
         if ext := getattr(self, "community_extensions", None):
             if not gs.dry_run and self.automatic_enforcement_allowed(gs.chat_id):
                 if await ext.check_onboarding(context.bot, msg):
+                    self._decision_mark("onboarding")
                     return
         self._assert_review_current()
 
@@ -2587,6 +2630,7 @@ class GuardEngine:
             if self.audit_cache_revision(cid) == cache_revision:
                 return False
             reason = "审核规则或 AI 配置已变化，旧审核结果不再用于自动处罚／缓存，请人工检查"
+            self._decision_mark("cache_revision_changed")
             if reserved_first:
                 self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True,
                                                  token=self._active_review_token())
@@ -2694,6 +2738,7 @@ class GuardEngine:
 
                 strikes = self.record_flood_strike(msg.chat.id, actor_id)
                 if strikes == 1 and user and not is_channel_speaker:
+                    self._decision_mark("fast_chat")
                     # Polite 60-second slow-mode cooldown ONLY — never permanently ban normal fast chatters!
                     if gs.dry_run or not self.automatic_enforcement_allowed(cid):
                         self._shadow_log(cid, user.id, user.full_name, "fast_chat", "首次快聊",
@@ -2776,6 +2821,7 @@ class GuardEngine:
             (mod.get("ocr") and have_ocr) or (mod.get("qr") and have_qr)
         ))
         if not review_message and not scan_image:
+            self._decision_mark("layered_skip" if layered_member else "first_only")
             await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
             return
 
@@ -2812,6 +2858,7 @@ class GuardEngine:
         )
         if cached_hit:
             c_score, c_reason = cached_hit
+            self._decision_mark(route="cache", raw_score=c_score, label="spam")
             await self.enforce_action(
                 context.bot,
                 msg,
@@ -2857,6 +2904,7 @@ class GuardEngine:
                 local_rules_enabled=gs.local_rules_enabled,
             )
         ):
+            self._decision_mark("short_bypass")
             self.record_user_fragment(msg.chat.id, actor_id, msg.message_id, xray.normalized_text)
             await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
             return
@@ -2891,6 +2939,7 @@ class GuardEngine:
                     + (signals.text or "")[:600] + "\n" + (signals.qr or "")[:600]
                 )
             attempted_ai = not mod or self.mod_v22.try_ai(time.monotonic())
+            self._decision_mark("ai_pending")
             try:
                 if not attempted_ai:
                     raise TimeoutError("provider in backoff")
@@ -2913,6 +2962,9 @@ class GuardEngine:
                     )
                 ai_confirmed = verdict.is_spam
                 raw_content_score = verdict.score
+                self._decision_mark("below_threshold" if ai_confirmed else "ai_negative",
+                    raw_score=raw_content_score, label="spam" if ai_confirmed else "normal",
+                    route=verdict.provider_route or "unknown", vision=bool(verdict.used_vision))
                 verdict_reason = verdict.reason
                 used_vision = verdict.used_vision
                 if used_vision:
@@ -2945,6 +2997,7 @@ class GuardEngine:
                     if await defer_stale(profile):
                         return
                 ai_failed = True
+                self._decision_mark("ai_failure")
                 if attempted_ai:
                     self.storage.inc_metric(cid, "ai_errors")
                     logger.warning("AI 审核异常（%s）", format_safe_llm_error(exc))
@@ -2972,6 +3025,7 @@ class GuardEngine:
                     return
         else:
             if image_evidence and signals.qr:
+                self._decision_mark("image_review")
                 reason = "本地提取到二维码；不会访问内容，仅记录待复核"
                 self.storage.log_action(cid, actor_id, None, str(profile.get("full_name") or actor_id),
                                         "image_qr_review", 45, reason, xray.build_preview(), True)
@@ -2989,6 +3043,7 @@ class GuardEngine:
                         self._queue_review(msg, "image_ocr_review", reason)
                     return
             if not gs.local_rules_enabled:
+                self._decision_mark("no_ai")
                 # Zero-LLM mode with local keyword rules OFF (default):
                 # Deterministic Layer-1 protections (CAS/flood/malware/via_bot/captcha/antiraid) already ran;
                 # skip brittle keyword regex completely until AI is configured or admin enables local_rules_enabled.
@@ -3019,6 +3074,8 @@ class GuardEngine:
             effective_score = basic_full.score
             verdict_reason = basic_full.reason
             profile_note = ""
+            self._decision_mark("ai_failure" if ai_failed else "local_only",
+                                raw_score=raw_content_score, route="local")
         else:
             effective_score = raw_content_score
             profile_note = ""
@@ -3052,8 +3109,10 @@ class GuardEngine:
                 repeat_extra_ids = tracked_ids
                 repeat_note = f"（24h内第{hits}次重复发送，风险分升权至{eff}）"
 
+        self._decision_mark(effective_score=effective_score)
         # OCR/QR can be noisy; treat it as independent review evidence, not automatic grounds for penalties.
         if image_evidence and not used_basic_rules and effective_score >= max(60, gs.spam_score - 15):
+            self._decision_mark("image_review")
             reason = "OCR/二维码辅助命中，仅人工复核：" + verdict_reason
             self.storage.log_action(cid, actor_id, None, str(profile.get("full_name") or actor_id),
                                     "image_ai_review", effective_score, reason, xray.build_preview(), True)

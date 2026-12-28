@@ -49,6 +49,7 @@ KEEP_CHAT = {
     "wb_batches", "ban_appeals", "sample_sources", "sample_action_receipts", "sample_task_choices",
     "sample_review_history", "ai_safety_reviews", "audit_cache_revisions",
     "review_session_history", "review_message_revision",
+    "review_diagnosis_settings", "review_diagnoses",
 }
 KEEP_CHAT_ALT = {
     "mv22_raid", "mv22_joins", "mv22_shadow_raid", "mv22_shadow_joins",
