@@ -58,14 +58,14 @@ STAGES = {
     "unknown": "流程已结束，但没有足够证据判断具体原因",
 }
 ACTIONS = {"warn":"提醒", "mute_review":"删除/禁言待复核", "ban":"封禁",
-           "delete_only":"仅删除", "skip":"已有处置记录，未重复", "none":"无"}
+           "delete_only":"仅删除", "skip":"已有处置记录，未重复", "busy":"上一次阶梯处置未确认，仅人工复核", "none":"无"}
 OUTCOMES = {"not_attempted":"未尝试", "uncertain":"结果未确认",
             "failed":"失败", "confirmed":"已确认", "trial":"仅试运行"}
 TRIGGERS = {"ai_text","ai_vision","edited_ai","spam_cache","repeat_escalation","gray_zone",
             "gray_basic","basic_rules","external_channel","via_bot","cas_blacklist","join_raid",
             "anti_flood_spam","anti_flood_review","anti_flood_repeat","malware_file","channel_review"}
 FIELDS = {"threshold","raw_score","effective_score","route","label","vision","action","trigger",
-          "deleted","warned","muted","banned","trial"}
+          "deleted","warned","muted","banned","trial","media_image","media_document","cache_skipped"}
 
 
 @dataclass
@@ -86,7 +86,7 @@ class Diagnosis:
             if k in ("threshold", "raw_score", "effective_score"):
                 if type(v) in (int, float) and 0 <= v <= 100:
                     self.data[k] = int(v)
-            elif k in ("vision", "trial"):
+            elif k in ("vision", "trial", "media_image", "media_document", "cache_skipped"):
                 if type(v) is bool:
                     self.data[k] = v
             elif k == "route" and v in ("primary", "backup", "local", "cache", "unknown"):
@@ -232,7 +232,13 @@ def render(row, mid):
     if d.get("trigger"):
         lines.append("触发："+d["trigger"])
     if d.get("trial"):
-        lines.append("试运行：未执行实际处罚。")
+        lines.append("试运行或安全阻断：仅拟处置，未执行实际处罚。")
+    if d.get("media_image"):
+        lines.append("本地相似图片候选：仅供人工复核，不独立处罚。")
+    if d.get("media_document"):
+        lines.append("本文档含本地辅助证据：仅供人工复核，不独立处罚。")
+    if d.get("cache_skipped"):
+        lines.append("额外共享缓存复核额度不足：未写共享缓存，原有效裁决仍按本群规则处理。")
     for k,label in (("warned","提醒"),("deleted","触发消息删除"),("muted","禁言"),("banned","封禁")):
         if k in d:
             lines.append(f"{label}：{OUTCOMES.get(d[k], '未确认')}")

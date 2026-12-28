@@ -136,3 +136,29 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         released.set()
         await asyncio.wait_for(task,2)
         self.assertIsNone(self.eng.diagnosis.lookup(-1001,61))
+
+    async def test_actual_enforcement_receipt_distinguishes_partial_results(self):
+        self.eng.diagnosis.set(-1001,True)
+        self.api.return_value=answer(True)
+        self.bot.ban_chat_member.return_value=False
+        await self.submit(41,71,40)
+        row=self.eng.diagnosis.lookup(-1001,71)
+        d=json.loads(row["data"])
+        self.assertEqual(row["stage"],"enforcement")
+        self.assertEqual((d["deleted"],d["banned"]),("confirmed","failed"))
+        self.assertIn("触发消息删除：已确认",render(row,71))
+        self.assertIn("封禁：失败",render(row,71))
+
+    async def test_trial_reports_proposal_not_success(self):
+        self.eng.diagnosis.set(-1001,True)
+        self.gs.dry_run=True
+        self.db.save_group(self.gs)
+        self.api.return_value=answer(True)
+        await self.submit(42,72,40)
+        row=self.eng.diagnosis.lookup(-1001,72)
+        d=json.loads(row["data"])
+        self.assertTrue(d["trial"])
+        self.assertEqual(d["action"],"ban")
+        self.assertNotIn("banned",d)
+        self.bot.delete_message.assert_not_awaited()
+        self.bot.ban_chat_member.assert_not_awaited()

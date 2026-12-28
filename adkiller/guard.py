@@ -2853,6 +2853,7 @@ class GuardEngine:
                 if sim_scan and hashes:
                     match = self.media_evidence.match(cid, msg.message_id, cache_revision, hashes)
                     if match:
+                        self._decision_mark(media_image=True)
                         reason = f"与本群人工确认图片 #{match[0]} 特征相近（距离 {match[1]}）；仅复核"
                         self.media_evidence.count(cid, "matches")
                         self.media_evidence.record_hit(cid, msg.message_id, "image", reason)
@@ -2867,6 +2868,7 @@ class GuardEngine:
                             self.media_evidence.count(cid, "unavailable")
                         reason = document_review_reason(inspection, gs.spam_score)
                         if reason:
+                            self._decision_mark(media_document=True)
                             self.media_evidence.count(cid, "findings")
                             self.media_evidence.record_hit(cid, msg.message_id, "document", reason)
                             self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
@@ -3251,6 +3253,7 @@ class GuardEngine:
                             if await defer_stale(profile):
                                 return
                             self.storage.inc_metric(cid, "cache_review_budget_skips")
+                            self._decision_mark(cache_skipped=True)
                             logger.info("可选共享缓存复核额度不足 chat=%s msg=%s；不写缓存，保留原始有效裁决",
                                         cid, msg.message_id)
                             verdict_reason += "（可选纯内容缓存复核额度不足，未写入共享缓存）"
@@ -3510,7 +3513,7 @@ class GuardEngine:
             if direct_high_risk and action == "ban":
                 reason += "（明确高风险广告跳过阶梯提醒）"
         mark_decision = getattr(self, "_decision_mark", lambda *args, **kwargs: None)
-        mark_decision("enforcement", trigger=trigger_type, action=action, effective_score=score)
+        mark_decision("enforcement", trigger=trigger_type, action=action, effective_score=score, trial=shadow)
 
         def note_tier(effect, state):
             if tier_reservation:
@@ -3568,13 +3571,15 @@ class GuardEngine:
             try:
                 if not may_act():
                     return
-                await self.moderation_rate.call(
+                mark_decision(action="delete_only", deleted="uncertain")
+                result = await self.moderation_rate.call(
                     chat.id, lambda: bot.delete_message(chat.id, msg.message_id),
                     revalidate=retry_proof.validate,
                     operation_key=("delete", msg.message_id),
                 )
-            except TelegramError:
-                pass
+                mark_decision(deleted="confirmed" if result else "failed")
+            except TelegramError as exc:
+                mark_decision(deleted=failure_status(exc))
             return
         self.storage.log_action(
             chat_id=chat.id, user_id=None if is_channel_speaker else actor_id,
