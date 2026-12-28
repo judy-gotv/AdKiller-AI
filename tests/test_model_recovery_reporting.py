@@ -248,4 +248,3 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertFalse(self.llm.vision_supported)
         self.assertNotEqual(self.llm._vision_state,"ready")
-
