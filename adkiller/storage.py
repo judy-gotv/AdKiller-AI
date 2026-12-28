@@ -364,7 +364,7 @@ class Storage:
 
     def set_meta(self, key: str, value: str) -> None:
         self.conn.execute(
-            "INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)", (key, value)
+            "INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value)
         )
         self.conn.commit()
 
@@ -372,7 +372,7 @@ class Storage:
         """Atomically persist multiple metadata keys in a single SQLite transaction."""
         with self.conn:
             self.conn.executemany(
-                "INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)",
+                "INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 list(items.items()),
             )
 

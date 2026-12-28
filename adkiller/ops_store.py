@@ -127,6 +127,8 @@ class OpsStore:
             );
             """
         )
+        from .audit_cache import install_rollout_triggers
+        install_rollout_triggers(conn)
 
     def settings(self, chat_id: int) -> dict | None:
         return settings_for(self.conn, chat_id)

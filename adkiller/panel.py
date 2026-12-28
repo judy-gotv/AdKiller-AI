@@ -643,7 +643,8 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
                 ),
                 InlineKeyboardButton("🔄 重新探测主模型", callback_data=f"cfg:reprobe:{cid}"),
             ],
-            [InlineKeyboardButton("📊 AI 安全与预算 ▸",callback_data=f"cfg:budget_menu:{cid}")],
+            [InlineKeyboardButton("📊 AI 安全与预算 ▸",callback_data=f"cfg:budget_menu:{cid}"),
+             InlineKeyboardButton("♻️ 审核缓存 ▸",callback_data=f"cfg:cache_menu:{cid}")],
             [
                 InlineKeyboardButton(
                     f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'} ▸",
@@ -1791,6 +1792,8 @@ async def cmd_sban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
 
     xray = extract_xray(target, is_edited=False)
+    gs = engine.get_group_settings(msg.chat.id, msg.chat.title or "")
+    cache_revision = engine.audit_cache_revision(msg.chat.id)
     try:
         await context.bot.delete_message(msg.chat.id, target.message_id)
         await context.bot.delete_message(msg.chat.id, msg.message_id)
@@ -1798,11 +1801,11 @@ async def cmd_sban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         pass
     try:
         if target.sender_chat and target.sender_chat.id != msg.chat.id:
-            await context.bot.ban_chat_sender_chat(msg.chat.id, target.sender_chat.id)
+            ban_result = await context.bot.ban_chat_sender_chat(msg.chat.id, target.sender_chat.id)
             target_label = f"[频道马甲] {target.sender_chat.title or target.sender_chat.id}"
             target_id = target.sender_chat.id
         elif target.from_user:
-            await context.bot.ban_chat_member(msg.chat.id, target.from_user.id, revoke_messages=True)
+            ban_result = await context.bot.ban_chat_member(msg.chat.id, target.from_user.id, revoke_messages=True)
             _record_manual_penalty(engine, msg.chat.id, target.from_user.id, "ban", reason="管理员手动封禁")
             engine.storage.untrust_user(msg.chat.id, target.from_user.id)
             uname = f" (@{target.from_user.username})" if getattr(target.from_user, "username", None) else ""
@@ -1813,10 +1816,10 @@ async def cmd_sban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         engine.storage.inc_metric(msg.chat.id, "bans")
         # Only cache per-chat standalone fingerprint AFTER ban succeeds (same reply guard as automatic pipeline)
         gs = engine.get_group_settings(msg.chat.id, msg.chat.title or "")
-        if xray.allow_shared_cache() or not gs.exempt_reply_cache:
+        if ban_result and (xray.allow_shared_cache() or not gs.exempt_reply_cache):
             msg_fp = engine.spam_cache.fingerprint_message(msg.chat.id, xray, None)
             if msg_fp:
-                engine.spam_cache.remember(msg_fp, 100, "管理员手动封禁样本")
+                engine.spam_cache.remember(msg_fp, 100, "管理员手动封禁样本", revision=cache_revision)
         manual_reason = " ".join(getattr(context, "args", None) or []).strip() or "管理员手动封禁"
         engine.storage.log_action(
             chat_id=msg.chat.id,
@@ -2461,6 +2464,37 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if action == "open":
         engine.clear_admin_input_state(panel_chat_id, user.id)
         toast = "已打开面板"
+    elif action in ("cache_menu", "cache_clear"):
+        if action == "cache_clear":
+            engine.invalidate_audit_cache(cid)
+            notice = "✅ 已使本群旧广告缓存、上下文疑似提示和旧重复升权记录失效；其他群不受影响。"
+        else:
+            notice = ""
+        (global_state, group_state), cached, flagged = engine.audit_cache_status(cid)
+        causes = {"group_created": "新增群设置", "group_rules": "审核规则变更",
+                  "group_removed": "群设置移除", "group_moved": "群迁移",
+                  "model_config": "模型配置变更", "runtime_model": "运行模型配置同步",
+                  "rollout": "审核试点全局策略变更", "rollout_group": "本群审核试点变更",
+                  "wind_control": "审核与风控设置变更", "manual": "管理员手动失效"}
+        text = (
+            f"♻️ 审核缓存 · {gs.chat_title or cid}\n"
+            f"全局代次：{global_state[0]}（{causes.get(global_state[2], '初始')}）\n"
+            f"本群代次：{group_state[0]}（{causes.get(group_state[2], '初始')}）\n"
+            f"当前有效广告缓存：{cached} 条；上下文疑似提示：{flagged} 条\n\n"
+            "更改审核规则、群主题或模型配置后自动切换代次；旧广告缓存、疑似提示和旧重复升权不能跨代使用。"
+            "未完成的旧审核不会污染新缓存。手动失效只影响本群，审计日志及处罚历史不会删除。"
+            + ("\n\n" + notice if notice else "")
+        )
+        await query.answer("已使本群旧缓存失效" if notice else "审核缓存")
+        markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton("♻️ 本群缓存立即失效", callback_data=f"cfg:cache_clear:{cid}")],
+            [InlineKeyboardButton("⬅️ 返回", callback_data=f"cfg:open:{cid}")],
+        ])
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except TelegramError:
+            pass
+        return
     elif action in ("budget_menu", "budget_cancel", "budget_req", "budget_tok", "budget_reviews",
                     "providers_day", "providers_week"):
         if action in ("providers_day", "providers_week"):

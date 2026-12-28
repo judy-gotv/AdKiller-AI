@@ -36,6 +36,7 @@ from .llm import (
     validate_model_name,
 )
 from .ai_usage import AIUsageStore
+from .audit_cache import AuditCacheRevisions, CacheRevision
 from .moderation_v22 import ModerationV22, extract_image_signals, media_support, pilot_moderation
 from .order import MessageOrder
 from .rules import evaluate_basic_rules
@@ -335,10 +336,42 @@ class SpamFingerprintCache:
     - Enforces min_score on lookup so raising a group's threshold immediately invalidates weaker entries.
     """
 
-    def __init__(self, ttl_seconds: int = 1800, max_entries: int = 2000) -> None:
+    def __init__(self, ttl_seconds: int = 1800, max_entries: int = 2000, *, revision_for=None) -> None:
         self.ttl = ttl_seconds
         self.max_entries = max_entries
         self._items: dict[str, tuple[float, int, str]] = {}
+        self.revision_for = revision_for
+
+    def scoped_key(self, key: Optional[str], revision: CacheRevision | None = None) -> Optional[str]:
+        if not key or self.revision_for is None:
+            return key
+        # Fingerprints include the chat id. Standalone cache use in tests need
+        # not have a policy resolver; production cache entries always do.
+        try:
+            cid = int(key.split(":", 1)[0])
+        except (ValueError, TypeError):
+            return None
+        current = self.revision_for(cid)
+        if revision is not None and revision != current:
+            return None
+        return f"{key}:rev:{current[0]}:{current[1]}"
+
+    @staticmethod
+    def scope_suffix(revision: CacheRevision) -> str:
+        return f":rev:{revision[0]}:{revision[1]}"
+
+    def prune_group(self, cid: int, revision: CacheRevision) -> int:
+        prefix = f"{cid}:"
+        suffix = self.scope_suffix(revision)
+        now = time.time()
+        valid = 0
+        for key, entry in list(self._items.items()):
+            if key.startswith(prefix):
+                if entry[0] <= now or not key.endswith(suffix):
+                    self._items.pop(key, None)
+                else:
+                    valid += 1
+        return valid
 
     @staticmethod
     def _text_blob(xray: MessageXRay) -> str:
@@ -403,7 +436,9 @@ class SpamFingerprintCache:
         *,
         min_score: int = 80,
         now: Optional[float] = None,
+        revision: CacheRevision | None = None,
     ) -> Optional[tuple[int, str]]:
+        key = self.scoped_key(key, revision)
         if not key:
             return None
         ts = now if now is not None else time.time()
@@ -425,7 +460,9 @@ class SpamFingerprintCache:
         reason: str,
         *,
         now: Optional[float] = None,
+        revision: CacheRevision | None = None,
     ) -> None:
+        key = self.scoped_key(key, revision)
         if not key:
             return
         ts = now if now is not None else time.time()
@@ -451,6 +488,7 @@ class GuardEngine:
         self.cas = CASChecker(api_key=getattr(cfg, "cas_api_key", ""))
         self.captcha = SimpleCaptchaManager(storage=storage, timeout_seconds=90)
         self.mod_v22 = ModerationV22(storage.conn)
+        self.audit_cache = AuditCacheRevisions(storage.conn)
         self.captcha.may_sanction = lambda cid: (
             self.is_group_allowed(cid) and self.storage.has_group(cid)
             and self.automatic_enforcement_allowed(cid) and self.get_group_settings(cid).join_captcha
@@ -462,7 +500,7 @@ class GuardEngine:
         self._shadow_moderation_mode: dict[int, bool] = {}
         self.flood = FloodTracker()
         self.swarm = SwarmTracker(window_seconds=60, min_distinct_actors=3)
-        self.spam_cache = SpamFingerprintCache()
+        self.spam_cache = SpamFingerprintCache(revision_for=self.audit_cache_revision)
 
         # Owner claim security: explicit OWNER_IDS strictly overrides and wipes legacy auto_owner_id!
         self.claim_code: Optional[str] = None
@@ -520,6 +558,27 @@ class GuardEngine:
         self._greeted_chats: dict[int, float] = {}
         # Anti-spam dedup for unauthorized group-join owner DM alerts ((chat_id, inviter_id) -> timestamp)
         self._join_reject_notified: dict[tuple[int, int], float] = {}
+
+    def audit_cache_revision(self, cid: int) -> CacheRevision:
+        return self.audit_cache.capture(cid, self.llm, getattr(self.cfg, "allowed_via_bots", ()))
+
+    def audit_cache_status(self, cid: int):
+        current = self.audit_cache_revision(cid)
+        entries = self.spam_cache.prune_group(cid, current)
+        prefix, suffix = f"{cid}:", self.spam_cache.scope_suffix(current)
+        now = time.time()
+        hints = 0
+        for key, entry in list(self._flagged_fps.items()):
+            if key.startswith(prefix):
+                if entry[0] <= now or not key.endswith(suffix):
+                    self._flagged_fps.pop(key, None)
+                else:
+                    hints += 1
+        return self.audit_cache.status(cid), entries, hints
+
+    def invalidate_audit_cache(self, cid: int) -> None:
+        self.audit_cache.bump(cid, "manual")
+        self.audit_cache_status(cid)
 
     def _vision_permission(self, cid: int) -> bool:
         row = self.storage.conn.execute("SELECT vision_enabled FROM group_settings WHERE chat_id=?", (cid,)).fetchone()
@@ -1509,7 +1568,9 @@ class GuardEngine:
         self.report_counts[rkey] = cur + 1
         return True
 
-    def _get_flagged_fp(self, fp: Optional[str], *, now: Optional[float] = None) -> Optional[int]:
+    def _get_flagged_fp(self, fp: Optional[str], *, now: Optional[float] = None,
+                        revision: CacheRevision | None = None) -> Optional[int]:
+        fp = self.spam_cache.scoped_key(fp, revision)
         if not fp:
             return None
         ts = now if now is not None else time.time()
@@ -1530,7 +1591,9 @@ class GuardEngine:
         now: Optional[float] = None,
         ttl: float = 1800.0,
         max_entries: int = 4000,
+        revision: CacheRevision | None = None,
     ) -> None:
+        fp = self.spam_cache.scoped_key(fp, revision)
         if not fp:
             return
         ts = now if now is not None else time.time()
@@ -2169,6 +2232,7 @@ class GuardEngine:
             return
 
         gs = self.get_group_settings(msg.chat.id, msg.chat.title or "")
+        cache_revision = self.audit_cache_revision(msg.chat.id)
         if not gs.enabled:
             return
         if is_edited and not gs.check_edited:
@@ -2336,7 +2400,7 @@ class GuardEngine:
                 is_edited=is_edited, is_channel_speaker=is_channel_speaker,
                 first_message_only=first_message_only, layered_member=layered_member,
                 review_message=review_message, reserved_first=reserved_first,
-                reserved_layered=reserved_layered,
+                reserved_layered=reserved_layered, cache_revision=cache_revision,
             )
             failed = False
         except asyncio.CancelledError:
@@ -2350,10 +2414,32 @@ class GuardEngine:
     async def _moderate(
         self, context, msg, gs, xray, actor_id, clean_count, *, mod,
         is_edited, is_channel_speaker, first_message_only, layered_member,
-        review_message, reserved_first, reserved_layered,
+        review_message, reserved_first, reserved_layered, cache_revision,
     ) -> None:
         user = msg.from_user
         cid = msg.chat.id
+
+        async def defer_stale(profile):
+            if self.audit_cache_revision(cid) == cache_revision:
+                return False
+            reason = "审核规则或 AI 配置已变化，旧审核结果不再用于自动处罚／缓存，请人工检查"
+            if reserved_first:
+                self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True)
+            if reserved_layered:
+                with self.storage.conn:
+                    self.storage.conn.execute(
+                        "DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?",
+                        (cid, actor_id, msg.message_id),
+                    )
+            self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
+                                    actor_id if is_channel_speaker else None,
+                                    str(profile.get("full_name") or actor_id),
+                                    "cache_revision_changed", 0, reason, xray.build_preview(), True)
+            if not gs.dry_run:
+                self.ai_usage.record_review(cid, msg.message_id, reason)
+                self._queue_review(msg, "cache_revision_changed", reason)
+            await self._review_alert(context.bot, msg, "cache_revision_changed", reason)
+            return True
         # ---- Layer 1: Zero-cost instant rules ----
         if gs.cas_enabled and user and not is_channel_speaker and clean_count == 0:
             if await self._cas_banned(cid, user.id):
@@ -2538,6 +2624,8 @@ class GuardEngine:
         if not want_vision:
             image_data_url = None
         image_evidence = bool(signals and (signals.text or signals.qr))
+        if await defer_stale(profile):
+            return
 
         msg_fp = self.spam_cache.fingerprint_message(msg.chat.id, xray, image_data_url)
         txt_repeat_fp = self.spam_cache.fingerprint_text_only(xray)
@@ -2548,7 +2636,7 @@ class GuardEngine:
             xray.allow_shared_cache() or not gs.exempt_reply_cache
         )
         cached_hit = (
-            self.spam_cache.lookup(msg_fp, min_score=gs.spam_score)
+            self.spam_cache.lookup(msg_fp, min_score=gs.spam_score, revision=cache_revision)
             if allow_cache
             else None
         )
@@ -2564,6 +2652,7 @@ class GuardEngine:
                 reason=f"命中本群近期纯内容广告缓存（{c_reason}）",
                 xray=xray,
                 profile=profile,
+                cache_revision=cache_revision,
             )
             return
 
@@ -2575,7 +2664,7 @@ class GuardEngine:
                 msg.chat.id, msg_fp, actor_id, msg.message_id
             )
 
-        prev_flagged_actor = self._get_flagged_fp(msg_fp) if not gs.dry_run else None
+        prev_flagged_actor = self._get_flagged_fp(msg_fp, revision=cache_revision) if not gs.dry_run else None
 
         # ---- Layer 3: Full X-Ray + AI (or Seamless Local Basic-Rules Fallback) ----
         profile_flags, profile_boost, is_max_risk = analyze_profile_risk(
@@ -2667,6 +2756,11 @@ class GuardEngine:
                     self.mod_v22.release_probe()
                 raise
             except Exception as exc:
+                if self.audit_cache_revision(cid) != cache_revision:
+                    if attempted_ai:
+                        self.mod_v22.release_probe()
+                    if await defer_stale(profile):
+                        return
                 ai_failed = True
                 if attempted_ai:
                     self.storage.inc_metric(cid, "ai_errors")
@@ -2724,6 +2818,9 @@ class GuardEngine:
                 return
             used_basic_rules = True
 
+        if await defer_stale(profile):
+            return
+
         # Only compute local keyword rules when opt-in local_rules_enabled is ON
         pure_rule_verdict = (
             evaluate_basic_rules(xray, {}, profile_boost=0, pure_content_only=True)
@@ -2760,7 +2857,7 @@ class GuardEngine:
         repeat_note = ""
         if not gs.dry_run and not image_evidence and 50 <= effective_score < gs.spam_score and txt_repeat_fp:
             suspect_key = hashlib.sha256(
-                f"{msg.chat.id}:{actor_id}:{txt_repeat_fp}{'' if can_enforce else ':negative_review_only'}".encode("utf-8")
+                f"{msg.chat.id}:{actor_id}:{txt_repeat_fp}:{cache_revision[0]}:{cache_revision[1]}{'' if can_enforce else ':negative_review_only'}".encode("utf-8")
             ).hexdigest()[:32]
             eff, hits, tracked_ids = self.storage.record_repeat_suspect(
                 suspect_key, msg.chat.id, actor_id, effective_score, msg.message_id
@@ -2786,11 +2883,11 @@ class GuardEngine:
             if not gs.dry_run and msg_fp and allow_cache and (not image_data_url or used_vision):
                 if pure_rule_verdict and pure_rule_score >= gs.spam_score:
                     self.spam_cache.remember(
-                        msg_fp, pure_rule_score, pure_rule_verdict.reason
+                        msg_fp, pure_rule_score, pure_rule_verdict.reason, revision=cache_revision
                     )
                 elif prev_flagged_actor is None:
                     # 1st actor caught via contextual AI/profile: record hint only, NEVER auto-ban others!
-                    self._record_flagged_fp(msg_fp, actor_id)
+                    self._record_flagged_fp(msg_fp, actor_id, revision=cache_revision)
                 elif (
                     prev_flagged_actor != actor_id
                     and self.llm.is_configured
@@ -2821,7 +2918,7 @@ class GuardEngine:
                         if (pure_verdict.is_spam and pure_verdict.score >= gs.spam_score
                                 and (not image_data_url or pure_verdict.used_vision)):
                             self.spam_cache.remember(
-                                msg_fp, pure_verdict.score, pure_verdict.reason
+                                msg_fp, pure_verdict.score, pure_verdict.reason, revision=cache_revision
                             )
                     except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged) as exc:
                         await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
@@ -2833,6 +2930,9 @@ class GuardEngine:
                             "纯内容独立复核跳过（不写入共享缓存）: %s",
                             format_safe_llm_error(exc),
                         )
+
+            if await defer_stale(profile):
+                return
 
             trigger = (
                 "repeat_escalation"
@@ -2859,6 +2959,7 @@ class GuardEngine:
                 xray=xray,
                 profile=profile,
                 extra_msg_ids=prev_msg_ids + repeat_extra_ids,
+                cache_revision=cache_revision,
             )
 
             # If multiple earlier accounts posted identical spam content (raw content score >= threshold),
@@ -2881,6 +2982,7 @@ class GuardEngine:
                 reason=f"{verdict_reason}{profile_note}{repeat_note}",
                 xray=xray,
                 profile=profile,
+                cache_revision=cache_revision,
             )
             return
 
@@ -2984,6 +3086,7 @@ class GuardEngine:
         extra_msg_ids: Optional[list[int]] = None,
         exact_sample: bool = False,
         sample_progress: Any = None,
+        cache_revision: CacheRevision | None = None,
     ) -> Optional[str]:
         chat = msg.chat
         user = msg.from_user
@@ -3010,9 +3113,11 @@ class GuardEngine:
         now = time.time()
         preview = xray.build_preview()
         def may_act():
-            return self.automatic_enforcement_allowed(chat.id) and (
+            return (cache_revision is None or self.audit_cache_revision(chat.id) == cache_revision) and self.automatic_enforcement_allowed(chat.id) and (
                 not exact_sample or self.storage.moderation.enabled(chat.id, "sample_enforcement")
             )
+        if cache_revision is not None and self.audit_cache_revision(chat.id) != cache_revision:
+            return "审核配置已变化，旧裁决已停止处置"
         if exact_sample and (not gs.enabled or not self.storage.moderation.enabled(chat.id, "sample_enforcement")):
             return "本群样本查杀已关闭或暂停，未处置"
         live_now = may_act()
@@ -3078,7 +3183,7 @@ class GuardEngine:
         ban_ok = False
         mute_ok = False
         if action == "warn":
-            if exact_sample and not may_act():
+            if (exact_sample or cache_revision is not None) and not may_act():
                 return "本群已暂停，未发送提醒"
             try:
                 note_sample(warned="uncertain")
@@ -3191,6 +3296,10 @@ class GuardEngine:
                         reason=reason, duration="永久封禁",
                     )
 
+        if (cache_revision is not None and self.audit_cache_revision(chat.id) != cache_revision
+                and not (ban_ok or mute_ok) and status_badge == "未处置"):
+            status_badge = ("⚠️ 审核配置已变化；未继续执行处罚。"
+                            + ("触发消息已删除，无法撤回。" if deleted_ok else ""))
         if exact_sample and deleted_ok and not (ban_ok or mute_ok) and status_badge == "未处置":
             status_badge = "✅ 原消息已删除；后续处罚未执行（本群已暂停）"
         logger.info(
