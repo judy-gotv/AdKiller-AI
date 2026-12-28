@@ -224,7 +224,7 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
         self.sql("CREATE TABLE future_business(chat_id INTEGER,value TEXT)")
         self.sql("INSERT INTO future_business VALUES(?,'test')",(OLD,))
         preview=self.service.preview(row["token"],OWNER)
-        self.assertIn("未识别",preview[2][0])
+        self.assertTrue(any("未识别" in conflict for conflict in preview[2]), preview[2])
         self.assertIsNone(preview[3])
         self.assertEqual(self.rows("future_business",OLD)[0]["value"],"test")
 
