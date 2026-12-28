@@ -2970,7 +2970,7 @@ class GuardEngine:
                 raw_content_score = verdict.score
                 self._decision_mark("below_threshold" if ai_confirmed else "ai_negative",
                     raw_score=raw_content_score, label="spam" if ai_confirmed else "normal",
-                    route=verdict.provider_route or "unknown", vision=bool(verdict.used_vision))
+                    route=getattr(verdict,"provider_route","") or "unknown", vision=bool(verdict.used_vision))
                 verdict_reason = verdict.reason
                 used_vision = verdict.used_vision
                 if used_vision:
@@ -3042,6 +3042,7 @@ class GuardEngine:
                 extracted = MessageXRay(text=signals.text, normalized_text=signals.text)
                 local_image = evaluate_basic_rules(extracted, {}, pure_content_only=True)
                 if local_image.score >= max(60, gs.spam_score - 15):
+                    self._decision_mark("image_review",raw_score=local_image.score,route="local")
                     reason = "图片文字命中基础规则；仅复核：" + local_image.reason
                     self.storage.log_action(cid, actor_id, None, str(profile.get("full_name") or actor_id),
                                             "image_ocr_review", local_image.score, reason, xray.build_preview(), True)

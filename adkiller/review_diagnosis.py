@@ -120,8 +120,11 @@ class DiagnosisStore:
             CREATE INDEX IF NOT EXISTS review_diag_time ON review_diagnoses(recorded_at);
             CREATE INDEX IF NOT EXISTS review_diag_group_time ON review_diagnoses(chat_id,recorded_at);
         """)
+        # A single bot instance owns this store. No process can still execute a
+        # receipt left pending by the previous process; don't replay it.
+        self.conn.execute("UPDATE review_diagnoses SET stage='interrupted' WHERE stage IN ('pending','ai_pending')")
+        self.conn.execute("DELETE FROM review_diagnoses WHERE recorded_at<?", (time.time()-RETENTION,))
         self.conn.commit()
-        self._writes = 0
 
     def state(self, cid):
         r = self.conn.execute("SELECT enabled,epoch FROM review_diagnosis_settings WHERE chat_id=?", (cid,)).fetchone()
@@ -162,14 +165,16 @@ class DiagnosisStore:
                 (d.cid, d.mid, d.revision, d.epoch, d.stage, json.dumps(d.data), now,
                  d.cid, d.mid, d.revision))
             self.conn.execute("DELETE FROM review_diagnoses WHERE recorded_at<?", (now - RETENTION,))
-            self.conn.execute("""DELETE FROM review_diagnoses WHERE chat_id=? AND message_id IN
-                (SELECT message_id FROM review_diagnoses WHERE chat_id=?
-                 ORDER BY recorded_at DESC,message_id DESC LIMIT -1 OFFSET ?)""", (d.cid,d.cid,GROUP_LIMIT))
-            self._writes += 1
-            # Enforce the global bound on every write (indexed).
-            self.conn.execute("""DELETE FROM review_diagnoses WHERE rowid IN
-                (SELECT rowid FROM review_diagnoses ORDER BY recorded_at DESC,rowid DESC LIMIT -1 OFFSET ?)""",
-                (GLOBAL_LIMIT,))
+            # Count via the indexes, and only scan excess rows when necessary.
+            n = self.conn.execute("SELECT COUNT(*) FROM review_diagnoses WHERE chat_id=?", (d.cid,)).fetchone()[0]
+            if n > GROUP_LIMIT:
+                self.conn.execute("""DELETE FROM review_diagnoses WHERE rowid IN
+                    (SELECT rowid FROM review_diagnoses WHERE chat_id=?
+                     ORDER BY recorded_at,message_id LIMIT ?)""", (d.cid,n-GROUP_LIMIT))
+            n = self.conn.execute("SELECT COUNT(*) FROM review_diagnoses").fetchone()[0]
+            if n > GLOBAL_LIMIT:
+                self.conn.execute("""DELETE FROM review_diagnoses WHERE rowid IN
+                    (SELECT rowid FROM review_diagnoses ORDER BY recorded_at,rowid LIMIT ?)""", (n-GLOBAL_LIMIT,))
 
     def lookup(self, cid, mid):
         if not self.state(cid)[0]:
