@@ -117,8 +117,12 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
                 workers = app.bot_data["community"]._workers
                 self.assertTrue(workers and all(not task.done() for task in workers))
                 self.assertFalse(self.engine.community_extensions._worker.done())
+                appeal_worker=app.bot_data["appeal_reminder_worker"]
+                self.assertFalse(appeal_worker.done())
             finally:
                 await _post_shutdown(app)
+        self.assertTrue(appeal_worker.done())
+        self.assertNotIn("appeal_reminder_worker",app.bot_data)
         self.assertFalse(app.bot_data["community"]._workers)
         self.assertIsNone(self.engine.community_extensions._worker)
         self.assertIsNone(self.engine.ops_v22._runtime)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -27,7 +28,7 @@ from telegram.ext import (
 
 from . import __app_name__, __app_name_cn__, __version__
 from .addons import CommunityService, cmd_raffle, cmd_shop, cmd_shopadmin, handle_community_callback
-from .appeals import APPEAL_PATTERN, handle_appeal_callback, show_appeals
+from .appeals import APPEAL_PATTERN, handle_appeal_callback, reminder_worker, show_appeals
 from .community_panel import PANEL_PATTERN, CommunityPanel, handle_community_panel
 from .config import AppConfig
 from .guard import GuardEngine
@@ -222,10 +223,15 @@ async def _post_init(app: Application) -> None:
     app.bot_data["community"].start(app.bot)
     engine.community_extensions.start(app.bot)
     engine.ops_v22.start_runtime(app)
+    app.bot_data["appeal_reminder_worker"] = asyncio.create_task(reminder_worker(engine, app))
 
 
 async def _post_shutdown(app: Application) -> None:
     engine: GuardEngine = app.bot_data["engine"]
+    worker = app.bot_data.pop("appeal_reminder_worker", None)
+    if worker is not None:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
     await engine.ops_v22.stop_runtime()
     await engine.community_extensions.stop()
     await app.bot_data["community"].stop()

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 
-from .appeals import MAX_AGE
+from .appeals import MAX_AGE, can_retry_notice, delivery_label
 from .workbench_store import MAX_BATCH, PAGE, WorkbenchStore, _target, _ts, now
 
 WORKBENCH_PATTERN = r"^wb:(?:mine|[a-z]{2,12}:-?[0-9]{1,19}(?::[0-9a-f]{1,19})?)$"
@@ -168,7 +168,7 @@ class Workbench:
                ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?""",
             (cid, now() - MAX_AGE, PAGE + 1, offset),
         ).fetchall() if self.engine.storage.moderation.enabled(cid, "appeal") else []
-        buttons = [[_btn(f"{r['display_name'][:28]} · {r['user_id']}", "appeal", cid, r["token"])]
+        buttons = [[_btn(f"{r['display_name'][:18]} · {'已通知' if r['notified'] or r['reminder_state'] == 'sent' else '通知待核实'}", "appeal", cid, r["token"])]
                    for r in rows[:PAGE]]
         buttons.extend(self.pages("appeals", cid, offset, len(rows) > PAGE))
         return ("📝 待处理申诉" if rows else "📝 没有待处理申诉。"), _kb(buttons + [_back(cid)])
@@ -178,7 +178,8 @@ class Workbench:
         if (not r or r["chat_id"] != cid or r["state"] != "pending"
                 or not self.engine.storage.moderation.enabled(cid, "appeal")):
             return "这个申诉已经处理、已过期或未开启。", _kb([_back(cid)])
-        return (f"📝 解封申请\n申请人：{r['display_name']}（{r['user_id']}）\n原因：{r['reason']}",
+        return (f"📝 解封申请\n申请人：{r['display_name']}（{r['user_id']}）\n原因：{r['reason']}\n"
+                f"首通知：{delivery_label(r, admin=True)}",
                 _kb([[InlineKeyboardButton("确认解封", callback_data=f"appeal:allow:{token}"),
                       InlineKeyboardButton("维持封禁", callback_data=f"appeal:deny:{token}")], _back(cid)]))
 
@@ -736,10 +737,11 @@ async def _my_status_view(w, bot, uid):
         member = members[cid]
         state = ("当前封禁" if getattr(member, "status", None) == "kicked" else
                  "未发现当前封禁" if member else "暂时无法核实当前状态")
-        lines.append(f"• {r['chat_title']}：{state}；申诉 {labels.get(r['state'], '已结束')}")
+        lines.append(f"• {r['chat_title']}：{state}；申诉 {labels.get(r['state'], '已结束')}" +
+                     (f"（{delivery_label(r)}）" if r["state"] == "pending" else ""))
         if getattr(member, "status", None) == "kicked" and r["state"] in {"new","pending"}:
             label = "申请解封" if r["state"] == "new" else "重试通知管理员"
-            if r["state"] == "new" or not r["notified"]:
+            if r["state"] == "new" or can_retry_notice(r):
                 buttons.append([InlineKeyboardButton(f"{label} · {r['chat_title'][:20]}",
                                                      callback_data=f"appeal:apply:{r['token']}")])
     text = "🛡 我的处罚与申诉\n" + ("\n".join(lines) if lines else "没有找到你在启用工作台群组的近期相关记录。")

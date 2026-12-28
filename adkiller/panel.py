@@ -583,8 +583,8 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             ],
             [
                 InlineKeyboardButton(
-                    f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'}",
-                    callback_data=f"cfg:appeal_toggle:{cid}",
+                    f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'} ▸",
+                    callback_data=f"cfg:appeal_menu:{cid}",
                 ),
             ],
             [
@@ -957,6 +957,11 @@ async def _process_admin_config_input(
     pending = engine.pop_admin_input_state(msg.chat.id, actor_uid)
     if not pending:
         return False
+
+    if pending.field_name.startswith("appeal_"):
+        from .appeal_panel import receive_input
+        await receive_input(engine, context.bot, msg, actor_uid, pending)
+        return True
 
     target_cid = pending.target_group_id
     if not engine.is_group_allowed(target_cid):
@@ -2275,6 +2280,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass
         return
 
+    if action.startswith("appeal_") and action != "appeal_toggle":
+        from .appeal_panel import handle_panel
+        await handle_panel(engine, context.bot, query, action, cid)
+        return
+
     gs = engine.get_group_settings(cid)
     toast = "已更新"
 
@@ -2644,6 +2654,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass
         return
     elif action == "appeal_toggle":
+        # Older deployed buttons remain valid but cannot bypass current group-admin authorization.
+        from .appeal_panel import permitted
+        if not await permitted(engine, context.bot, cid, user.id):
+            await query.answer("仅本群有封禁权限的现任管理员可设置。", show_alert=True)
+            return
         store = engine.storage.moderation
         enabled = not store.enabled(cid, "appeal")
         store.set_enabled(cid, "appeal", enabled)
