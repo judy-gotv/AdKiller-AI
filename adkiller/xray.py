@@ -438,7 +438,7 @@ class MessageXRay:
         if self.sticker_info:
             lines.append(f"【贴纸信息】: {self.sticker_info}")
         if self.media_type:
-            note = "（已附带图片供视觉审查）" if vision_attached else "（当前未启用图片视觉审查）"
+            note = "（已准备图片；仅在本次请求实际含图像附件时结合视觉内容）" if vision_attached else "（未取得供模型审查的图片；不得猜测视觉内容）"
             lines.append(f"【附带媒体】: {self.media_type} {note}")
 
         effective_text = self.normalized_text or self.text
@@ -497,7 +497,7 @@ class MessageXRay:
         if self.sticker_info:
             lines.append(f"【贴纸信息】: {self.sticker_info}")
         if self.media_type:
-            note = "（已附带图片供视觉审查）" if vision_attached else "（当前未启用图片视觉审查）"
+            note = "（已准备图片；仅在本次请求实际含图像附件时结合视觉内容）" if vision_attached else "（未取得供模型审查的图片；不得猜测视觉内容）"
             lines.append(f"【附带媒体】: {self.media_type} {note}")
 
         effective_text = self.normalized_text or self.text

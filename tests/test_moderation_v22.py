@@ -31,7 +31,7 @@ class ModerationV22Tests(unittest.IsolatedAsyncioTestCase):
         self.storage = Storage(str(Path(self.tmp.name) / "tests.db"))
         self.addCleanup(self.storage.conn.close)
         self.llm = NS(
-            is_configured=False, vision_supported=False, model="test-model",
+            is_configured=False, vision_supported=False, review_vision_supported=False, model="test-model",
             classify=AsyncMock(), api_key="", base_url="https://example.test/v1",
         )
         self.cfg = AppConfig(telegram_bot_token="t", ai_api_key="", owner_ids={1})

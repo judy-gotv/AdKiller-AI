@@ -188,16 +188,12 @@ async def _post_init(app: Application) -> None:
                 f"• 提示：随时发送 /start 可点按钮配置 AI 接口或一键更换AI-智能广告杀手头像/名称/简介"
             )
         else:
-            vision_msg = (
-                f"✅ 多模态识图已自动开启（{engine.llm.model} 支持看图）"
-                if report.vision_supported
-                else f"⚠️ {report.vision_detail}"
-            )
+            vision_msg = engine.llm.vision_status()
             startup_text = (
                 f"🛡 {__app_name_cn__} v{__version__} 已启动\n"
                 f"{bot_link_line}"
                 f"• 模型：{engine.llm.model}\n"
-                f"• 文本连通：{'✅ 正常' if report.text_ok else '⚠️ 失败（故障期间仅保基础硬防，不触发关键词误封）— ' + report.text_detail}\n"
+                f"• 主模型文本连通：{'✅ 正常' if report.text_ok else '⚠️ 自检失败 — ' + report.text_detail}\n"
                 f"• 识图能力：{vision_msg}"
             )
         metrics = engine.storage.get_today_metrics()

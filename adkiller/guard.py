@@ -26,6 +26,7 @@ from .config import AppConfig
 from .llm import (
     UniversalAIClient,
     AIContradiction,
+    AIReviewPolicyChanged,
     AIBudgetExceeded,
     verdict_conflicts,
     format_safe_llm_error,
@@ -446,6 +447,7 @@ class GuardEngine:
         self.llm = llm
         self.ai_usage = AIUsageStore(storage.conn)
         self.llm.usage_store = self.ai_usage
+        self.llm.vision_permission = self._vision_permission
         self.cas = CASChecker(api_key=getattr(cfg, "cas_api_key", ""))
         self.captcha = SimpleCaptchaManager(storage=storage, timeout_seconds=90)
         self.mod_v22 = ModerationV22(storage.conn)
@@ -516,6 +518,10 @@ class GuardEngine:
         self._greeted_chats: dict[int, float] = {}
         # Anti-spam dedup for unauthorized group-join owner DM alerts ((chat_id, inviter_id) -> timestamp)
         self._join_reject_notified: dict[tuple[int, int], float] = {}
+
+    def _vision_permission(self, cid: int) -> bool:
+        row = self.storage.conn.execute("SELECT vision_enabled FROM group_settings WHERE chat_id=?", (cid,)).fetchone()
+        return bool(row and row[0] and self.is_group_allowed(cid))
 
     def automatic_enforcement_allowed(self, cid: int) -> bool:
         gs = self.get_group_settings(cid)
@@ -2091,9 +2097,12 @@ class GuardEngine:
         # Neither budget exhaustion nor contradictory model output may fall
         # through to automatic keyword penalties or credit as a clean review.
         self.mod_v22.release_probe()
-        kind = "ai_conflict" if isinstance(exc, AIContradiction) else "ai_budget"
-        reason = ("AI 裁决矛盾，复核未通过，暂停自动处罚" if kind == "ai_conflict"
-                  else "本群今日 AI 请求／Token 预算不足，暂停语义处罚")
+        if isinstance(exc, AIReviewPolicyChanged):
+            kind, reason = "ai_vision_revoked", "本群识图设置已变化，暂停本次带图审核与自动处罚"
+        elif isinstance(exc, AIContradiction):
+            kind, reason = "ai_conflict", "AI 裁决矛盾，复核未通过，暂停自动处罚"
+        else:
+            kind, reason = "ai_budget", "本群今日 AI 请求／Token 预算不足，暂停语义处罚"
         if kind == "ai_conflict":
             self.storage.inc_metric(cid, "ai_errors")
         if reserved_first:
@@ -2510,7 +2519,7 @@ class GuardEngine:
 
         # ---- Layer 2: Per-chat whole-message fingerprint & Swarm tracking ----
         profile = await self.get_profile(context.bot, user) if user and not is_channel_speaker else {}
-        want_vision = gs.vision_enabled and getattr(self.llm, "active_vision_supported", self.llm.vision_supported)
+        want_vision = gs.vision_enabled and self.llm.review_vision_supported
         image_data_url = await extract_image_data_url(context.bot, msg) if want_vision or scan_image else None
         signals = None
         if scan_image and image_data_url:
@@ -2618,8 +2627,6 @@ class GuardEngine:
                 if not attempted_ai:
                     raise TimeoutError("provider in backoff")
                 self.storage.inc_metric(msg.chat.id, "ai_checks")
-                if image_data_url:
-                    self.storage.inc_metric(msg.chat.id, "vision_checks")
                 verdict = await self.llm.classify(
                     summary_text=summary,
                     group_topic=gs.group_topic,
@@ -2639,9 +2646,11 @@ class GuardEngine:
                 raw_content_score = verdict.score
                 verdict_reason = verdict.reason
                 used_vision = verdict.used_vision
+                if used_vision:
+                    self.storage.inc_metric(cid, "vision_checks")
                 if mod and self.mod_v22.ai_available(cid).changed:
                     await self._mod_notice(context.bot, gs, "AI 审核已恢复，已从基础规则降级模式自动切回。")
-            except (AIContradiction, AIBudgetExceeded) as exc:
+            except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged) as exc:
                 await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
                     reserved_first=reserved_first,reserved_layered=reserved_layered,
                     is_channel_speaker=is_channel_speaker)
@@ -2767,7 +2776,7 @@ class GuardEngine:
         if can_enforce and effective_score >= gs.spam_score:
             # Shared same-group spam_cache ONLY accepts strictly pure standalone content verdicts
             # (never contaminated by another member's profile/bio/fragments/chat context!).
-            if not gs.dry_run and msg_fp and allow_cache:
+            if not gs.dry_run and msg_fp and allow_cache and (not image_data_url or used_vision):
                 if pure_rule_verdict and pure_rule_score >= gs.spam_score:
                     self.spam_cache.remember(
                         msg_fp, pure_rule_score, pure_rule_verdict.reason
@@ -2802,11 +2811,12 @@ class GuardEngine:
                             )
                         if verdict_conflicts(pure_verdict):
                             raise AIContradiction("纯内容裁决矛盾")
-                        if pure_verdict.is_spam and pure_verdict.score >= gs.spam_score:
+                        if (pure_verdict.is_spam and pure_verdict.score >= gs.spam_score
+                                and (not image_data_url or pure_verdict.used_vision)):
                             self.spam_cache.remember(
                                 msg_fp, pure_verdict.score, pure_verdict.reason
                             )
-                    except (AIContradiction, AIBudgetExceeded) as exc:
+                    except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged) as exc:
                         await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
                             reserved_first=reserved_first,reserved_layered=reserved_layered,
                             is_channel_speaker=is_channel_speaker)

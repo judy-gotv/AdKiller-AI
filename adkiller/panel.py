@@ -52,6 +52,7 @@ from .llm import (
     validate_ai_base_url,
     validate_api_key,
     validate_model_name,
+    vision_result_label,
 )
 from .storage import GroupSettings, LAYERED_REVIEW_LIMITS
 from .xray import (
@@ -93,12 +94,9 @@ def build_start_dashboard(
     if not engine.llm.is_configured:
         model_display = "🛡 基础硬防模式（未配置 API Key）"
         vision_line = "ℹ️ 点击下方「🤖 配置 AI 接口 / API Key」即可解锁 AI 语义审核与识图"
-    elif engine.llm.vision_supported:
-        model_display = f"{engine.llm.model}（Key: {mask_api_key(engine.llm.api_key)}）"
-        vision_line = "✅ 支持多模态识图（图片/贴纸/二维码自动开启）"
     else:
         model_display = f"{engine.llm.model}（Key: {mask_api_key(engine.llm.api_key)}）"
-        vision_line = "⚠️ 识图自检未通过，使用纯文本审核" if engine.llm.text_ready else "⚠️ 文本自检未通过，未启用识图"
+        vision_line = engine.llm.vision_status()
 
     groups_all = [g for g in engine.storage.list_groups() if engine.is_group_allowed(g.chat_id)]
     groups_on = sum(1 for g in groups_all if g.enabled)
@@ -232,7 +230,7 @@ def build_stats_view(
         lines.append("━━━━━━━━━━━━━━")
         if engine.llm.is_configured:
             lines.append(f"• 模型：{engine.llm.model} | 接口：{sanitize_url_for_display(engine.llm.base_url)}")
-            lines.append(f"• 识图：{'✅ 支持多模态' if engine.llm.vision_supported else '⚠️ 纯文本模式'}")
+            lines.append(f"• 识图：{engine.llm.vision_status()}")
         else:
             lines.append("• 当前状态：未配置 API Key（基础硬防模式）")
         lines.append(f"• 今日审核：{td['ai_checks']} 次（识图 {td['vision_checks']} / 异常 {td['ai_errors']}）")
@@ -365,7 +363,8 @@ def build_ai_config_view(
         f"• 接口地址：{sanitize_url_for_display(engine.llm.base_url)}",
         f"• 模型名称：{engine.llm.model or '(未设置)'}",
         f"• API Key：{mask_api_key(engine.llm.api_key)}",
-        f"• 识图探测：{engine.llm.vision_note}",
+        f"• 主模型识图探测：{engine.llm.vision_note}",
+        f"• 主备识图：{engine.llm.vision_status()}",
     ]
     if notice:
         lines.extend(["", notice])
@@ -415,7 +414,8 @@ def build_backup_view(engine: GuardEngine, *, notice=""):
         f"备用接口：{sanitize_url_for_display(vals['base_url'])}",
         f"备用模型：{vals['model'] or '未填写'}",
         f"备用密钥：{'已配置' if vals['api_key'] else '未填写'}",
-        f"识图：{'最近自检支持' if vals['vision']=='1' else '未验证／可能纯文本'}",
+        f"主备识图：{engine.llm.vision_status()}",
+        f"备用最近自检：{'支持识图' if vals['vision']=='1' else '未验证／可能纯文本'}",
         "",
         "默认关闭。开启后，主模型故障时允许将待审核内容、必要图片发送至所配置的备用服务，可能产生额外 API 费用。修改任一字段会先关闭接管。",
         "连续失败后冷却，恢复时使用一条真实审核探测主模型；矛盾裁决不切换模型。",
@@ -481,16 +481,13 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             if gs.local_rules_enabled
             else "未配置（仅基础硬防；本地关键词默认关，配 AI 启语义审）"
         )
-        vision_status = "ℹ️ 未配置大模型（填 AI_API_KEY 即可解锁 AI 语义与识图）"
-        vision_btn = "🖼 识图：需配置大模型"
-    elif engine.llm.vision_supported:
-        model_line = f"{engine.llm.model}（本地关键词：{'开' if gs.local_rules_enabled else '关'}）"
-        vision_status = "✅ 已开启（模型支持多模态）" if gs.vision_enabled else "⏸ 已手动关闭（模型支持）"
-        vision_btn = f"🖼 图片/贴纸识图：{'开启' if gs.vision_enabled else '关闭'}"
     else:
         model_line = f"{engine.llm.model}（本地关键词：{'开' if gs.local_rules_enabled else '关'}）"
-        vision_status = "⚠️ 识图自检未通过，使用纯文本审核" if engine.llm.text_ready else "⚠️ 文本自检未通过，未启用识图"
-        vision_btn = "🖼 识图：自检未通过（点此重检）"
+    # The group toggle is a durable permission, not a provider-health flag.
+    # It remains operable even if both models are text-only/offline.
+    vision_status = ("✅ 本群允许识图" if gs.vision_enabled else "⏸ 本群禁止向 AI 发送图片")
+    vision_status += "；" + engine.llm.vision_status()
+    vision_btn = f"🖼 图片/贴纸识图：{'允许' if gs.vision_enabled else '关闭'}"
 
     raid_rem = int(max(0, gs.antiraid_until - now) // 60)
     raid_btn = f"🚨 反炸群：剩余{raid_rem}分（点关）" if raid_rem > 0 else "🚨 一键反炸群 (1h)"
@@ -637,7 +634,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
                     "📬 私聊日志设置 ▸",
                     callback_data=f"cfg:log_menu:{cid}",
                 ),
-                InlineKeyboardButton("🔄 重新探测多模态", callback_data=f"cfg:reprobe:{cid}"),
+                InlineKeyboardButton("🔄 重新探测主模型", callback_data=f"cfg:reprobe:{cid}"),
             ],
             [InlineKeyboardButton("📊 AI 安全与预算 ▸",callback_data=f"cfg:budget_menu:{cid}")],
             [
@@ -1217,7 +1214,7 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
 
     xray = extract_xray(msg, is_edited=False)
     raw_payload = inspect_raw_message_fields(msg)
-    want_vision = engine.llm.is_configured and getattr(engine.llm, "active_vision_supported", engine.llm.vision_supported)
+    want_vision = engine.llm.review_vision_supported
     image_data_url = await extract_image_data_url(context.bot, msg) if want_vision else None
 
     summary = xray.format_for_ai(
@@ -1234,7 +1231,9 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
     eff_score = -1
     ai_reason = "未配置 AI 模型（仅保存原始透视样本）"
     ai_label = "未评分"
-    used_vision = False
+    used_vision = None
+    ai_route = ""
+    vis_line = "无有效 AI 裁决；未确认识图"
     if engine.llm.is_configured:
         try:
             verdict = await engine.llm.classify(
@@ -1251,6 +1250,8 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
             ai_label = "广告／高度可疑" if verdict.is_spam else "正常／轻疑似（不能据此处罚）"
             ai_reason = verdict.reason or "(无)"
             used_vision = verdict.used_vision
+            ai_route = verdict.provider_route
+            vis_line = vision_result_label(verdict, bool(image_data_url))
         except Exception as exc:
             ai_reason = f"AI 试跑异常: {type(exc).__name__}"
 
@@ -1266,6 +1267,8 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
         vision_attached=bool(image_data_url),
         ai_score=eff_score,
         ai_reason=ai_reason,
+        vision_used=used_vision,
+        ai_route=ai_route,
     )
 
     score_line = (
@@ -1275,11 +1278,6 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
     )
     flags_line = "、".join(profile_flags) if profile_flags else "无"
     media_line = xray.media_type or ("特殊载体: " + xray.special_payload if xray.special_payload else "纯文本/无媒体")
-    vis_line = (
-        "已提取图片并送审视觉"
-        if used_vision
-        else ("已提取图片" if image_data_url else "无可用视觉图/缩略图")
-    )
     reply = (
         f"🔬 [AI-智能广告杀手样本诊断 #{sample_id}]\n"
         f"• 转发来源：{origin_desc}\n"
@@ -1376,7 +1374,7 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
         notice = (
             f"✅ API Key 已保存并热加载（{mask_api_key(val)}）\n"
             f"• 文本连通：{'✅ ' + report.text_detail if report.text_ok else '❌ ' + report.text_detail}\n"
-            f"• 识图能力：{'✅ 已自动开启' if report.vision_supported else '⚠️ ' + report.vision_detail}\n"
+            f"• 主模型识图能力：{'✅ 自检通过' if report.vision_supported else '⚠️ ' + report.vision_detail}\n"
             f"🔒 安全提示：建议顺手手动删掉你刚才发送的那条 API Key 消息。"
         )
         text, markup = build_ai_config_view(engine, notice=notice)
@@ -2578,21 +2576,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         engine.storage.save_group(gs)
         toast = f"拦截阈值已设为 {gs.spam_score} 分"
     elif action == "vision":
-        if not engine.llm.is_configured:
-            await query.answer(
-                "当前处于纯本地基础防护模式（未填写 AI_API_KEY）。基础反垃圾规则、防刷屏、木马拦截与入群验证仍可用；填入多模态模型 API Key 后即可开启识图。",
-                show_alert=True,
-            )
-            return
-        if not engine.llm.vision_supported:
-            await query.answer(
-                f"当前模型 {engine.llm.model} 不支持多模态识图，其余文字/隐形链接/编辑/防刷屏仍正常工作；更换多模态模型后可点「重新探测多模态」。",
-                show_alert=True,
-            )
-            return
         gs.vision_enabled = not gs.vision_enabled
         engine.storage.save_group(gs)
-        toast = f"图片/贴纸识图已{'开启' if gs.vision_enabled else '关闭'}"
+        toast = f"本群已{'允许' if gs.vision_enabled else '禁止'}向 AI 发送图片"
+        if gs.vision_enabled and not engine.llm.review_vision_supported:
+            toast += "（当前无已验证识图模型，暂仅文字）"
     elif action == "gray":
         gs.gray_zone_mute = not gs.gray_zone_mute
         engine.storage.save_group(gs)
@@ -2913,7 +2901,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass
         return
     elif action == "reprobe":
-        await query.answer("正在重新探测模型多模态能力，请稍候...")
+        await query.answer("正在重新探测主模型多模态能力，请稍候...")
         report = await engine.llm.probe_capabilities(chat_id=cid)
         text, markup = build_panel_view(engine, gs)
         try:
@@ -2921,9 +2909,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except TelegramError:
             pass
         notice = (
-            f"✅ 探测完成：{report.vision_detail}"
+            f"✅ 主模型探测完成：{report.vision_detail}"
             if report.vision_supported
-            else f"⚠️ 探测完成：{report.vision_detail}"
+            else f"⚠️ 主模型探测完成：{report.vision_detail}"
         )
         try:
             await context.bot.send_message(user.id, notice)

@@ -302,6 +302,10 @@ class Storage:
                           ("phase", "TEXT NOT NULL DEFAULT 'pending'")):
             if name not in cap_cols:
                 self.conn.execute(f"ALTER TABLE pending_captchas ADD COLUMN {name} {ddl}")
+        sample_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(forwarded_samples)")}
+        for col, ddl in (("vision_used", "INTEGER"), ("ai_route", "TEXT NOT NULL DEFAULT ''")):
+            if col not in sample_cols:
+                self.conn.execute(f"ALTER TABLE forwarded_samples ADD COLUMN {col} {ddl}")
         self.conn.commit()
 
     def _row_to_group(self, row: sqlite3.Row, fallback_title: str = "") -> GroupSettings:
@@ -1076,14 +1080,16 @@ class Storage:
         vision_attached: bool,
         ai_score: int,
         ai_reason: str,
+        vision_used: Optional[bool] = None,
+        ai_route: str = "",
     ) -> int:
         cur = self.conn.execute(
             """
             INSERT INTO forwarded_samples (
                 owner_id, origin_desc, origin_user_id, origin_profile_json,
                 media_type, raw_payload_json, xray_summary, vision_attached,
-                ai_score, ai_reason, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ai_score, ai_reason, created_at, vision_used, ai_route
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 owner_id,
@@ -1097,6 +1103,8 @@ class Storage:
                 int(ai_score),
                 (ai_reason or "")[:400],
                 time.time(),
+                None if vision_used is None else int(vision_used),
+                ai_route if ai_route in {"primary", "backup"} else "",
             ),
         )
         sample_id = int(cur.lastrowid or 0)

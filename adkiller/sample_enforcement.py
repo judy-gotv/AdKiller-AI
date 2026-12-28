@@ -16,6 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.constants import ChatType
 from telegram.error import TelegramError
 
+from .llm import vision_result_label
 from .xray import analyze_profile_risk, extract_image_data_url, extract_xray
 
 OPTION = "sample_enforcement"
@@ -135,6 +136,9 @@ class SampleActions:
         """)
 
         with self.conn:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(sample_review_history)")}
+            if "vision_result" not in cols:
+                self.conn.execute("ALTER TABLE sample_review_history ADD COLUMN vision_result TEXT NOT NULL DEFAULT ''")
             # A restart may have interrupted an API mutation. Never replay it.
             self.conn.execute("UPDATE sample_tasks SET state='interrupted' WHERE state='processing'")
             self.conn.execute("""UPDATE sample_review_history SET state='interrupted',
@@ -470,7 +474,7 @@ class SampleActions:
         return None
 
     def _history_update(self, history_id, **values):
-        allowed={"score","reason","action","deleted","banned","muted","warned","result","error","state"}
+        allowed={"score","reason","action","deleted","banned","muted","warned","result","error","state","vision_result"}
         if not values or not values.keys() <= allowed:
             raise ValueError("invalid sample history fields")
         with self.conn:
@@ -497,6 +501,7 @@ class SampleActions:
             text.append(f"#{row['mid']} · {self._date(row['created'])} · {score} · {states.get(row['state'],'未知')}"
                         + f"\n处置策略：{actions.get(row['action'],'未执行')}｜删除：{labels[row['deleted']]}"
                         + f"\n封禁：{labels[row['banned']]}｜禁言：{labels[row['muted']]}｜提醒：{labels[row['warned']]}"
+                        + (f"\n视觉：{row['vision_result'][:100]}" if row["vision_result"] else "")
                         + (f"\n理由：{row['reason'][:160]}" if row["reason"] else "")
                         + (f"\n失败或未确认原因：{row['error'][:160]}" if row["error"] else "")
                         + (f"\n结果：{row['result'][:240]}" if row["result"] else ""))
@@ -565,14 +570,16 @@ class SampleActions:
             return "⚠️ AI 服务暂时退避，未确认广告，未处罚。"
         try:
             profile = {} if channel else await self.engine.get_profile(bot, msg.from_user)
-            image = await extract_image_data_url(bot, msg) if gs.vision_enabled and self.engine.llm.vision_supported else None
+            image = await extract_image_data_url(bot, msg) if gs.vision_enabled and self.engine.llm.review_vision_supported else None
             summary = xray.format_for_ai(profile=profile, recent_context=[], user_fragments=[],
                                          clean_count=clean, vision_attached=bool(image))
             self.engine.storage.inc_metric(cid, "ai_checks")
-            if image:
-                self.engine.storage.inc_metric(cid, "vision_checks")
             verdict = await self.engine.llm.classify(summary_text=summary, group_topic=gs.group_topic,
                                                       image_data_url=image, allow_vision=gs.vision_enabled, chat_id=cid)
+            visual = vision_result_label(verdict, bool(image))
+            progress(vision_result=visual)
+            if verdict.used_vision:
+                self.engine.storage.inc_metric(cid, "vision_checks")
             self.engine.storage.record_token_usage(cid, verdict.prompt_tokens, verdict.completion_tokens, verdict.cached_tokens)
             if mod:
                 self.engine.mod_v22.ai_available(cid)
@@ -583,18 +590,19 @@ class SampleActions:
         except Exception as exc:
             category=type(exc).__name__
             failure = {"AIContradiction":"AI 裁决矛盾，需人工复核",
-                       "AIBudgetExceeded":"本群 AI 用量已达上限"}.get(category,"AI 审核异常")
+                       "AIBudgetExceeded":"本群 AI 用量已达上限",
+                       "AIReviewPolicyChanged":"本群识图设置已变化，请重新复查"}.get(category,"AI 审核异常")
             if mod:
-                if category in ("AIContradiction","AIBudgetExceeded"):
+                if category in ("AIContradiction","AIBudgetExceeded","AIReviewPolicyChanged"):
                     self.engine.mod_v22.release_probe()
                 else:
                     self.engine.mod_v22.ai_failure(cid, time.monotonic(), attempted=True)
-            if category != "AIBudgetExceeded":
+            if category not in ("AIBudgetExceeded","AIReviewPolicyChanged"):
                 self.engine.storage.inc_metric(cid, "ai_errors")
             if category=="AIContradiction" and not gs.dry_run:
                 self.engine._queue_review(msg,"ai_contradiction",failure)
                 await self.engine._review_alert(bot,msg,"ai_contradiction",failure)
-            progress(reason=failure)
+            progress(reason=failure,vision_result="无有效 AI 裁决；未确认识图")
             return f"⚠️ {failure}，未确认广告，未处罚。"
         # This additional opt-in path is conservative: inconsistent label/score never auto-punishes.
         flags, boost, _ = analyze_profile_risk(profile, clean_count=clean)
@@ -614,7 +622,7 @@ class SampleActions:
                   if current.gray_zone_mute and score >= max(60, current.spam_score-15) else None)
         reason = f"样本复查{f' #{sample_id}' if sample_id else ''}：{verdict.reason}"
         if not verdict.is_spam or not action:
-            return f"🔎 原群复查 {score}/100，未达到明确广告处置条件，未处罚。"
+            return f"🔎 原群复查 {score}/100，未达到明确广告处置条件，未处罚。\n视觉：{visual}"
         # A dry-run does not consume a real-action reservation.
         if not current.dry_run:
             with self.conn:
@@ -633,7 +641,7 @@ class SampleActions:
         if not current.dry_run:
             with self.conn:
                 self.conn.execute("UPDATE sample_action_receipts SET result=? WHERE chat_id=? AND mid=?", (result, cid, mid))
-        return f"🛡 样本查杀结果\n群：{current.chat_title or cid}（{cid}） · 原消息 #{mid}\n风险分：{score}/100\n理由：{verdict.reason[:300]}\n{result}"
+        return f"🛡 样本查杀结果\n群：{current.chat_title or cid}（{cid}） · 原消息 #{mid}\n风险分：{score}/100\n视觉：{visual}\n理由：{verdict.reason[:300]}\n{result}"
 
 
 def service(context):
