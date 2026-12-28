@@ -130,6 +130,17 @@ class SampleTests(unittest.IsolatedAsyncioTestCase):
         self.bot.delete_message.assert_not_awaited()
         self.llm.classify.assert_not_awaited()
 
+    async def test_ai_configuration_revision_changed_during_sample_no_punishment(self):
+        async def infer(**kwargs):
+            self.engine.invalidate_audit_cache(self.group.id)
+            return SpamVerdict(True, 99, "广告")
+        self.llm.classify.side_effect = infer
+        result = await self.s.review(self.bot,self.msg,99)
+        self.assertIn("请重新查杀", result)
+        self.bot.delete_message.assert_not_awaited()
+        self.bot.ban_chat_member.assert_not_awaited()
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM sample_action_receipts").fetchone()[0], 0)
+
     async def test_group_switch_off_during_review(self):
         async def infer(**kwargs):
             self.s.set_enabled(self.group.id, False)
@@ -289,7 +300,7 @@ class SampleTests(unittest.IsolatedAsyncioTestCase):
             gs=self.engine.get_group_settings(self.group.id);gs.spam_score=100;gs.gray_zone_mute=False;self.db.save_group(gs)
             return SpamVerdict(True,85,"测试")
         self.llm.classify.side_effect=infer
-        self.assertIn("未达到",await self.s.review(self.bot,self.msg,99))
+        self.assertIn("请重新查杀",await self.s.review(self.bot,self.msg,99))
         self.bot.delete_message.assert_not_awaited()
         self.llm.classify.side_effect=None
         self.llm.classify.return_value=SpamVerdict(True,100,"测试")

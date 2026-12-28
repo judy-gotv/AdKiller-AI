@@ -559,6 +559,7 @@ class SampleActions:
         if existing:
             return "已有查杀记录，不重复执行：" + existing["result"]
         gs = self.engine.get_group_settings(cid)
+        cache_revision = self.engine.audit_cache_revision(cid)
         if not self.engine.llm.is_configured:
             return "⚠️ 未配置 AI，未确认广告，不执行处罚。"
         channel = getattr(msg, "sender_chat", None)
@@ -615,6 +616,8 @@ class SampleActions:
         if err:
             return f"⚠️ 样本查杀：{err}。未处置。"
         current = self.engine.get_group_settings(cid)
+        if self.engine.audit_cache_revision(cid) != cache_revision:
+            return "⚠️ 群审核配置或 AI 设置已变化，请重新查杀；未处罚。"
         # If scoring context changed during the review, a new review is required.
         if (gs.group_topic, gs.vision_enabled) != (current.group_topic, current.vision_enabled) or (gs.dry_run and not current.dry_run):
             return "⚠️ 群审核配置已变化，请重新查杀。"
@@ -634,7 +637,8 @@ class SampleActions:
         try:
             result = await self.engine.enforce_action(bot, msg, current, action=action,
                       trigger_type=("ai_vision" if verdict.used_vision else "ai_text") if action=="ban" else "gray_zone",
-                      score=score, reason=reason, xray=xray, profile=profile, exact_sample=True, sample_progress=progress)
+                      score=score, reason=reason, xray=xray, profile=profile, exact_sample=True, sample_progress=progress,
+                      cache_revision=cache_revision)
             result = result or "未完成操作；请人工复核"
         except Exception:
             result = "执行异常，结果不确定；请人工复核，不自动重试"
