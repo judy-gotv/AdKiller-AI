@@ -204,6 +204,11 @@ class CommunityExtensions:
                 await self.tick(bot)
             except Exception:
                 logger.exception("Community extension worker failed")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,0,"worker",resource=1)
+            else:
+                from .ops_alerts import recover as recover_incident
+                recover_incident(self.engine,0,"worker",resource=1)
             await asyncio.sleep(10)
 
     def _rate(self, chat, key, window):
@@ -1248,6 +1253,8 @@ class CommunityExtensions:
                 await bot.send_message(n["user_id"], text, reply_markup=markup, link_preview_options=NO_PREVIEW)
             except TelegramError:
                 self.store.notice_state(n["id"], "failed", expected="sending")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,n["chat_id"],"event_notice",resource=n["id"],reason="unknown")
             else:
                 self.store.notice_state(n["id"], "sent", expected="sending")
 
@@ -1269,11 +1276,17 @@ class CommunityExtensions:
                 )
             except BadRequest:
                 self.store.announcement_state(id_, "failed", "sending")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,chat,"announcement",resource=id_)
             except TelegramError:
                 # An ambiguous transport failure may have already sent it. Never auto-repost.
                 self.store.announcement_state(id_, "unknown", "sending")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,chat,"announcement",resource=id_,reason="unknown")
             else:
                 self.store.announcement_state(id_, "posted", "sending", sent.message_id)
+                from .ops_alerts import recover as recover_incident
+                recover_incident(self.engine,chat,"announcement",resource=id_)
                 if item["unpin_at"] > current() and self._known(chat):
                     with migration_io(self.engine, chat):
                         # Record responsibility before API I/O so a restart still cleans up any pin.
@@ -1282,8 +1295,12 @@ class CommunityExtensions:
                             await bot.pin_chat_message(chat, sent.message_id, disable_notification=True)
                         except BadRequest:
                             self.store.set_pin_result(id_, -1)
+                            from .ops_alerts import report as report_incident
+                            await report_incident(self.engine,bot,chat,"announcement_pin",resource=id_)
                         except TelegramError:
                             logger.info("Announcement pin unconfirmed, group %s", chat)
+                            from .ops_alerts import report as report_incident
+                            await report_incident(self.engine,bot,chat,"announcement_pin",resource=id_,reason="unknown")
         # Cleanup is independent of any future pilot/toggle decision.
         for item in self.store.due_unpins(current()):
             if not self._known(item["chat_id"]):
@@ -1293,6 +1310,8 @@ class CommunityExtensions:
                     await bot.unpin_chat_message(item["chat_id"], item["message_id"])
                 except TelegramError:
                     self.store.set_pin_result(item["id"], -2)
+                    from .ops_alerts import report as report_incident
+                    await report_incident(self.engine,bot,item["chat_id"],"announcement_unpin",resource=item["id"],reason="unknown")
                 else:
                     self.store.set_pin_result(item["id"], 2)
 

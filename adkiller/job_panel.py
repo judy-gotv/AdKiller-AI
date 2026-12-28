@@ -132,6 +132,9 @@ class RaffleJobs:
                             VALUES (?, ?, ?, ?, ?)
                         """, (row["chat_id"], row["id"], user_id, now, row["closes_at"] + _EXPIRY))
                 self.conn.execute("UPDATE v22_raffle_publication SET seeded=1 WHERE raffle_id=?", (row["id"],))
+            interrupted = self.conn.execute("""
+                SELECT id,chat_id FROM v22_raffle_notices WHERE state='sending' AND lease_until<=?
+            """,(now,)).fetchall()
             self.conn.execute("""
                 UPDATE v22_raffle_notices SET state='unknown', reason='lease', lease_until=0,
                     revision=revision+1 WHERE state='sending' AND lease_until<=?
@@ -140,6 +143,10 @@ class RaffleJobs:
                 UPDATE v22_raffle_notices SET state='expired', reason='expired', revision=revision+1
                 WHERE state IN ('queued', 'failed') AND expires_at<=?
             """, (now,))
+        center=getattr(self.engine,"ops_alerts",None)
+        if center:
+            for row in interrupted:
+                center.record(row["chat_id"],"raffle_notice",resource=row["id"],reason="unknown")
 
     def draws(self, chat_id: int):
         return self.conn.execute("""
@@ -230,18 +237,31 @@ class RaffleJobs:
                     self._finish(row, "queued", "rate_limit", now + max(10, int(delay) + 1))
                 else:
                     self._finish(row, "failed", "rate_limit")
+                    from .ops_alerts import report as report_incident
+                    await report_incident(self.engine,bot,row["chat_id"],"raffle_notice",resource=row["id"])
             except Forbidden:
                 self._finish(row, "failed", "recipient_unavailable")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,row["chat_id"],"raffle_notice",resource=row["id"],reason="permission")
             except BadRequest:
                 self._finish(row, "failed", "rejected")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,row["chat_id"],"raffle_notice",resource=row["id"])
             except TelegramError:
                 # A timeout may happen after Telegram sent the message. Never auto-resend.
                 self._finish(row, "unknown", "network")
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,row["chat_id"],"raffle_notice",resource=row["id"],reason="unknown")
             except asyncio.CancelledError:
                 self._finish(row, "unknown", "lease")
+                center=getattr(self.engine,"ops_alerts",None)
+                if center:
+                    center.record(row["chat_id"],"raffle_notice",resource=row["id"],reason="unknown")
                 raise
             else:
                 self._finish(row, "sent")
+                from .ops_alerts import recover as recover_incident
+                recover_incident(self.engine,row["chat_id"],"raffle_notice",resource=row["id"])
 
 
 def _button(text, action, chat_id, *values):

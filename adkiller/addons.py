@@ -240,6 +240,11 @@ class CommunityService:
                 await tick(bot)
             except Exception:
                 logger.exception("%s后台任务出现错误", label)
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,0,"worker",resource=2 if label=="抽奖" else 3)
+            else:
+                from .ops_alerts import recover as recover_incident
+                recover_incident(self.engine,0,"worker",resource=2 if label=="抽奖" else 3)
             await asyncio.sleep(10)
 
     async def _shop_tick(self, bot) -> None:
@@ -267,11 +272,19 @@ class CommunityService:
             keyboard = InlineKeyboardMarkup(
                 [[InlineKeyboardButton("免费报名", callback_data=f"raffle:join:{raffle_id}")]]
             )
-            sent = await bot.send_message(
-                row["chat_id"], text, reply_markup=keyboard, message_thread_id=row["thread_id"],
-                link_preview_options=NO_PREVIEW,
-            )
+            try:
+                sent = await bot.send_message(
+                    row["chat_id"], text, reply_markup=keyboard, message_thread_id=row["thread_id"],
+                    link_preview_options=NO_PREVIEW,
+                )
+            except TelegramError as exc:
+                from .ops_alerts import report as report_incident
+                await report_incident(self.engine,bot,row["chat_id"],"raffle_card",
+                    resource=raffle_id,reason="failed" if isinstance(exc,(BadRequest,Forbidden)) else "unknown")
+                raise
             self.store.attach_card(raffle_id, sent.message_id)
+            from .ops_alerts import recover as recover_incident
+            recover_incident(self.engine,row["chat_id"],"raffle_card",resource=raffle_id)
             return True
 
     async def tick(self, bot, now: int | None = None) -> None:
@@ -298,6 +311,8 @@ class CommunityService:
                         parse_mode=ParseMode.HTML, reply_markup=None, link_preview_options=NO_PREVIEW,
                     )
                 except Forbidden:
+                    from .ops_alerts import report as report_incident
+                    await report_incident(self.engine,bot,row["chat_id"],"raffle_result",resource=row["id"],reason="permission")
                     self.jobs.public_result(row["id"], "failed")
                     self.store.mark_announced(row["id"])
                     continue
@@ -309,11 +324,20 @@ class CommunityService:
                         # Do not repeatedly send fresh messages if the group deleted its card.
                         logger.warning("抽奖 %s 的原卡片不可编辑，结果仍保存在数据库", row["id"])
                         status = "failed"
+                        from .ops_alerts import report as report_incident
+                        await report_incident(self.engine,bot,row["chat_id"],"raffle_result",resource=row["id"])
                     else:
+                        from .ops_alerts import report as report_incident
+                        await report_incident(self.engine,bot,row["chat_id"],"raffle_result",resource=row["id"],reason="retry")
                         logger.warning("抽奖 %s 公布失败（%s）", row["id"], type(exc).__name__)
                         continue
                 except TelegramError:
+                    from .ops_alerts import report as report_incident
+                    await report_incident(self.engine,bot,row["chat_id"],"raffle_result",resource=row["id"],reason="retry")
                     continue
+                if status=="sent":
+                    from .ops_alerts import recover as recover_incident
+                    recover_incident(self.engine,row["chat_id"],"raffle_result",resource=row["id"])
                 self.jobs.public_result(row["id"], status)
                 self.store.mark_announced(row["id"])
         await self.jobs.tick(bot, now)

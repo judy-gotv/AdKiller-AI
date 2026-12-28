@@ -160,9 +160,12 @@ async def _post_init(app: Application) -> None:
             sanitize_url_for_display(engine.llm.base_url),
         )
         report = await engine.llm.probe_capabilities()
+        from .ops_alerts import report as report_incident, recover as recover_incident
         if report.text_ok:
+            recover_incident(engine, 0, "ai_probe")
             logger.info("✅ 文本模型自检通过：%s", report.text_detail)
         else:
+            await report_incident(engine, app.bot, 0, "ai_probe")
             logger.warning(
                 "⚠️ %s（AI 不可用期间默认仅保留基础硬防，不会用关键词规则盲封；如需兜底可在 /config 开启本地关键词规则）",
                 report.text_detail,

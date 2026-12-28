@@ -504,6 +504,8 @@ class GuardEngine:
         self.cfg = cfg
         self.storage = storage
         self.group_migrations = GroupMigrations(self)
+        from .ops_alerts import OperationalAlerts
+        self.ops_alerts = OperationalAlerts(self)
         self.llm = llm
         self.ai_usage = AIUsageStore(storage.conn)
         self.diagnosis = DiagnosisStore(storage.conn)
@@ -3037,6 +3039,14 @@ class GuardEngine:
                 used_vision = verdict.used_vision
                 if used_vision:
                     self.storage.inc_metric(cid, "vision_checks")
+                from .ops_alerts import report as report_incident, recover as recover_incident
+                recover_incident(self, cid, "ai")
+                recover_incident(self, cid, "ai_conflict")
+                if getattr(verdict,"provider_route","")=="backup":
+                    await report_incident(self,context.bot,cid,"ai_failover",reason="fallback")
+                    self._assert_review_current()
+                elif getattr(verdict,"provider_route","")=="primary":
+                    recover_incident(self,cid,"ai_failover")
                 if mod and self.mod_v22.ai_available(cid).changed:
                     await self._mod_notice(context.bot, gs, "AI 审核已恢复，已从基础规则降级模式自动切回。")
             except ReviewSuperseded:
@@ -3047,6 +3057,10 @@ class GuardEngine:
                 if not self.review_current() and attempted_ai:
                     self.mod_v22.release_probe()
                 self._assert_review_current()
+                if isinstance(exc, AIContradiction):
+                    from .ops_alerts import report as report_incident
+                    await report_incident(self,context.bot,cid,"ai_conflict")
+                    self._assert_review_current()
                 await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
                     reserved_first=reserved_first,reserved_layered=reserved_layered,
                     is_channel_speaker=is_channel_speaker)
@@ -3069,6 +3083,9 @@ class GuardEngine:
                 if attempted_ai:
                     self.storage.inc_metric(cid, "ai_errors")
                     logger.warning("AI 审核异常（%s）", format_safe_llm_error(exc))
+                    from .ops_alerts import report as report_incident
+                    await report_incident(self, context.bot, cid, "ai")
+                    self._assert_review_current()
                 if reserved_first:
                     self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True, token=self._active_review_token())
                     self._queue_review(msg, "first_ai_failure", "首句 AI 审核失败，请人工核查")

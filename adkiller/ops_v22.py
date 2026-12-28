@@ -22,6 +22,7 @@ from .container_health import (
     HEARTBEAT, container_expected, heartbeat_status, persistent_mount, process_generation, read_sqlite,
 )
 from .ops_backup import make_backup, verify_latest
+from .ops_alerts import OperationalAlerts, FILTERS as ALERT_FILTERS, center_view
 from .ops_store import FEATURES, LABELS, ROLLOUT_LABELS, OpsStore
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,9 @@ class OpsV22:
     def __init__(self, engine: Any):
         self.engine = engine
         self.store = OpsStore(engine.storage.conn)
+        if not getattr(engine, "ops_alerts", None):
+            engine.ops_alerts = OperationalAlerts(engine)
+        self.alerts = engine.ops_alerts
         self._prompts: dict[int, tuple[int, int, float]] = {}
         self._previews: dict[tuple[int, int], _Preview] = {}
         self._backup_lock = asyncio.Lock()
@@ -122,10 +126,10 @@ class OpsV22:
             pass
 
     @staticmethod
-    def _write_heartbeat(last_tg: float) -> None:
+    def _write_heartbeat(last_tg: float) -> bool:
         generation = process_generation(os.getpid())
         if generation is None:
-            return
+            return False
         filename = ""
         try:
             with tempfile.NamedTemporaryFile(
@@ -136,12 +140,14 @@ class OpsV22:
                     "pid": os.getpid(), "generation": generation, "ts": time.time(), "telegram": last_tg,
                 }, handle)
             os.replace(filename, HEARTBEAT)
+            return True
         finally:
             if filename:
                 Path(filename).unlink(missing_ok=True)
 
     async def _heartbeat_worker(self, app: Any) -> None:
         last_probe = float("-inf")
+        last_db_check = float("-inf")
         last_tg = 0.0
         while True:
             updater = getattr(app, "updater", None)
@@ -154,10 +160,25 @@ class OpsV22:
                             last_tg = time.time()
                     except (TelegramError, TimeoutError):
                         pass
+                if started - last_db_check >= 600:
+                    last_db_check = started
+                    try:
+                        source = self.db_path()
+                        good = bool(source and await asyncio.to_thread(read_sqlite, source, full=True))
+                    except (OSError, sqlite3.Error):
+                        good = False
+                    if good:
+                        self.alerts.recover(0, "db")
+                    else:
+                        await self.alerts.report(app.bot, 0, "db")
                 try:
-                    self._write_heartbeat(last_tg)
+                    if not self._write_heartbeat(last_tg):
+                        raise OSError("process generation unavailable")
                 except OSError:
                     logger.warning("无法更新容器就绪状态")
+                    await self.alerts.report(app.bot, 0, "heartbeat")
+                else:
+                    self.alerts.recover(0, "heartbeat")
             await asyncio.sleep(15)
 
     @staticmethod
@@ -174,6 +195,7 @@ class OpsV22:
         rows = [
             [_button("📋 审核配置模板", "templates", chat_id)],
             [_button("🩺 Docker / Telegram 自检", "health", chat_id)],
+            [_button("🚨 功能异常告警中心", "alerts", chat_id, "cactive", 0)],
             [_button("🧪 功能试点与本群暂停", "pilot", chat_id)],
         ]
         if self.engine.is_owner(actor_id):
@@ -252,6 +274,10 @@ class OpsV22:
             group_rights(),
             asyncio.to_thread(read_sqlite, source, full=True) if source else asyncio.sleep(0, result=False),
         )
+        if sqlite_ok:
+            self.alerts.recover(0, "db")
+        else:
+            await self.alerts.report(bot, 0, "db")
         mount = persistent_mount(source) if source else False
         is_container = container_expected()
         running, telegram_ok = heartbeat_status()
@@ -292,9 +318,13 @@ class OpsV22:
             ],
         )
 
-    async def _backup_operation(self, chat_id: int, action: str):
+    async def _backup_operation(self, chat_id: int, action: str, bot=None):
         source = self.db_path()
         if not source:
+            if bot is not None:
+                await self.alerts.report(bot, 0, "backup", resource=1 if action=="backupdo" else 2)
+            else:
+                self.alerts.record(0, "backup", resource=1 if action=="backupdo" else 2)
             return self._backup_menu(chat_id, "没有可备份的文件数据库。")
         if self._backup_lock.locked():
             return self._backup_menu(chat_id, "已有一次快照操作在运行。")
@@ -303,18 +333,28 @@ class OpsV22:
                 if time.monotonic() - self._backup_last < 60:
                     return self._backup_menu(chat_id, "创建快照太频繁，请稍后重试。")
                 self._backup_last = time.monotonic()
+            resource = 1 if action=="backupdo" else 2
+            async def record_failure(reason="failed"):
+                if bot is not None:
+                    await self.alerts.report(bot,0,"backup",resource=resource,reason=reason)
+                else:
+                    self.alerts.record(0,"backup",resource=resource,reason=reason)
             try:
                 run = make_backup if action == "backupdo" else verify_latest
                 result = await asyncio.to_thread(run, source)
             except FileNotFoundError:
+                await record_failure("failed")
                 return self._backup_menu(chat_id, "找不到数据库或备份文件。")
             except PermissionError:
+                await record_failure("permission")
                 return self._backup_menu(chat_id, "备份目录或文件不是仅当前系统用户可访问，请检查服务器权限。")
             except (OSError, sqlite3.Error, ValueError):
+                await record_failure("failed")
                 return self._backup_menu(chat_id, "创建或校验失败。请检查空间、备份份数、数据目录与备份是否完整。")
             if not result:
                 return self._backup_menu(chat_id, "尚无快照。")
             name, groups = result
+            self.alerts.recover(0,"backup",resource=resource)
             return self._backup_menu(chat_id, f"✅ 校验通过：{name}（{groups} 个群配置）。")
 
     async def callback(self, update: Any, context: Any) -> None:
@@ -322,7 +362,8 @@ class OpsV22:
         if not query or not query.from_user or not query.message:
             return
         fields = (query.data or "").split(":")
-        cid = _group_id(fields[2]) if len(fields) >= 3 else None
+        cid = (0 if fields[2]=="0" and fields[1] in {"alerts","alertack","alertnotify"}
+               else _group_id(fields[2])) if len(fields) >= 3 else None
         if cid is None or len(fields) > 5:
             await query.answer("入口无效。", show_alert=True)
             return
@@ -331,7 +372,10 @@ class OpsV22:
         if chat.type != "private" and (chat.id != cid or action != "home"):
             await query.answer("请在机器人私聊中使用这个面板。", show_alert=True)
             return
-        if not await self.permitted(context.bot, cid, uid):
+        if cid==0 and (chat.type!="private" or chat.id!=uid or not self.engine.is_owner(uid)):
+            await query.answer("全局异常仅主人私聊可见。", show_alert=True)
+            return
+        if cid!=0 and not await self.permitted(context.bot, cid, uid):
             await query.answer("需要当前群的管理成员权限。", show_alert=True)
             return
         if chat.type != "private":
@@ -351,10 +395,59 @@ class OpsV22:
         if action in {"backup", "backupask", "backupdo", "verify", "policy", "policyok", "admit", "deny"} and not self.engine.is_owner(uid):
             await query.answer("这个操作只允许机器人所有者。", show_alert=True)
             return
+        if action in {"alerts","alertack","alertnotify"} and (len(args)!=2 or args[0][:1] not in {"c","g"}
+                or (args[0].startswith("g") and not self.engine.is_owner(uid))
+                or (cid==0 and not args[0].startswith("g"))):
+            await query.answer("入口无效或全局异常仅主人可见。", show_alert=True)
+            return
         await query.answer()
 
         if action == "home":
             text, rows = self.home(cid, uid)
+        elif action in {"alerts","alertack","alertnotify"} and len(args)==2:
+            scope=args[0][:1]
+            owner=self.engine.is_owner(uid)
+            if scope not in {"c","g"} or (scope=="g" and not owner) or (cid==0 and scope!="g"):
+                await query.answer("全局异常仅主人可见。",show_alert=True)
+                return
+            alert_cid=0 if scope=="g" else cid
+            notice=""
+            try:
+                if action=="alerts" and args[0][1:] in ALERT_FILTERS and re.fullmatch(r"[0-9]{1,3}",args[1]):
+                    filtr,offset=args[0][1:],int(args[1])
+                elif action=="alertack" and args[0]==scope and re.fullmatch(r"[0-9]{1,18}",args[1]):
+                    done=self.alerts.acknowledge(alert_cid,int(args[1]),uid)
+                    notice="✅ 已确认；底层异常仍待恢复。" if done else "记录不存在、已确认或已恢复，未变更。"
+                    filtr,offset="active",0
+                elif action=="alertnotify" and args[0]==scope and args[1] in {"on","off"}:
+                    if scope=="c" and args[1]=="on":
+                        gs=self.engine.get_group_settings(cid)
+                        if not gs.log_chat_id or gs.log_chat_id<=0 or not self.engine.storage.moderation.enabled(cid,"dm_log"):
+                            notice="未开启：先在私聊日志设置启用并指定群管理员。"
+                        else:
+                            try:
+                                member=await asyncio.wait_for(context.bot.get_chat_member(cid,gs.log_chat_id),timeout=5)
+                            except (TelegramError,TimeoutError):
+                                member=None
+                            if (member is None or not (member.status=="creator" or (member.status=="administrator"
+                                 and getattr(member,"can_restrict_members",False))) or not await self.permitted(context.bot,cid,uid)
+                                 or self.engine.get_group_settings(cid).log_chat_id!=gs.log_chat_id
+                                 or not self.engine.storage.moderation.enabled(cid,"dm_log")):
+                                notice="未开启：无法核实接收人当前管理权限或配置已变化。"
+                            else:
+                                self.alerts.set_notify(alert_cid,True)
+                                notice="✅ 已开启私信提醒。"
+                    else:
+                        self.alerts.set_notify(alert_cid,args[1]=="on")
+                        notice="✅ 已保存私信提醒设置。"
+                    filtr,offset="active",0
+                else:
+                    return
+            except sqlite3.Error:
+                self.alerts._problem()
+                notice="数据库写入失败，未确认保存。"
+                filtr,offset="active",0
+            text,rows=center_view(self.alerts,cid,alert_cid,owner,filtr,offset,notice)
         elif action == "templates":
             text, rows = self._template_menu(cid, uid)
         elif action == "save":
@@ -385,7 +478,7 @@ class OpsV22:
             text = "创建一份服务器本地快照并验证，不会发送任何文件或替换在线数据。"
             rows = [[_button("确认创建", "backupdo", cid), _button("取消", "backup", cid)]]
         elif action in {"backupdo", "verify"}:
-            text, rows = await self._backup_operation(cid, action)
+            text, rows = await self._backup_operation(cid, action, context.bot)
         elif action == "pilot":
             text, rows = self._pilot_menu(cid, uid)
         elif action in {"policy", "policyok"} and len(args) == 2 and args[0] in FEATURES and args[1] in ROLLOUT_LABELS:

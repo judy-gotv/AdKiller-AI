@@ -152,6 +152,7 @@ def build_start_dashboard(
     buttons.append([InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")])
     buttons.append([InlineKeyboardButton("🔬 样本确认队列", callback_data="sample:queue:0")])
     buttons.append([InlineKeyboardButton("🗂 群升级数据迁移", callback_data="mg:list")])
+    buttons.append([InlineKeyboardButton("🚨 全局异常告警中心", callback_data="ox:alerts:0:gactive:0")])
     for gs in groups_all[:8]:
         buttons.append(
             [
