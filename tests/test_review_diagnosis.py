@@ -162,3 +162,22 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("banned",d)
         self.bot.delete_message.assert_not_awaited()
         self.bot.ban_chat_member.assert_not_awaited()
+
+    async def test_nonreview_module_cannot_read_diagnosis(self):
+        self.eng.diagnosis.set(-1001,True)
+        await self.submit(51,81,50)
+        uid=222
+        actor=User(uid,"Shop admin",False)
+        roles=self.db.module_roles
+        roles.set_enabled(-1001,True)
+        roles.set_role(-1001,uid,"shop",True)
+        self.eng.check_admin_perm=AsyncMock(return_value=True)
+        self.bot.get_chat_member.return_value=NS(status="administrator",user=actor,can_restrict_members=True,can_delete_messages=True)
+        self.bot.send_message.reset_mock()
+        msg=NS(chat=self.chat,reply_to_message=NS(chat=self.chat,message_id=81),
+               message_id=82,reply_text=AsyncMock(),sender_chat=None)
+        await cmd_whyspam(NS(message=msg,effective_user=actor),self.ctx)
+        self.bot.send_message.assert_not_awaited()
+        roles.set_role(-1001,uid,"review",True)
+        await cmd_whyspam(NS(message=msg,effective_user=actor),self.ctx)
+        self.assertEqual(self.bot.send_message.await_args.args[0],uid)

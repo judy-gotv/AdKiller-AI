@@ -57,6 +57,27 @@ class SampleTests(unittest.IsolatedAsyncioTestCase):
         self.s._attach_prompt(p,101)
         return p
 
+    async def test_role_revocation_after_source_delete_does_not_ban(self):
+        reviewer=101
+        roles=self.db.module_roles
+        roles.set_enabled(self.group.id,True)
+        roles.set_role(self.group.id,reviewer,"review",True)
+        async def member(cid,uid):
+            if uid in (reviewer,1):
+                return NS(status="administrator",user=User(uid,"Admin",uid==1),
+                          can_delete_messages=True,can_restrict_members=True)
+            return NS(status="member",user=User(uid,"Sender",False))
+        self.bot.get_chat_member.side_effect=member
+        async def delete(cid,mid):
+            roles.revoke(cid,reviewer)
+            return True
+        self.bot.delete_message.side_effect=delete
+        result=await self.s.review(self.bot,self.msg,reviewer)
+        self.bot.delete_message.assert_awaited_once_with(self.group.id,self.msg.message_id)
+        self.bot.ban_chat_member.assert_not_awaited()
+        self.assertIn("已删除",result)
+        self.assertIn("模块权限已变化",result)
+
     async def test_forward_confirmed_source_real_delete_then_ban(self):
         result = await self.s.execute_forward(self.bot, self.pending(), self.group.id, 85)
         self.assertIn("已删消息并永久封禁", result)

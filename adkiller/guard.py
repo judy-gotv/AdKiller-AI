@@ -3523,11 +3523,16 @@ class GuardEngine:
             return (cache_revision is None or self.audit_cache_revision(chat.id) == cache_revision) and self.automatic_enforcement_allowed(chat.id) and (
                 not exact_sample or self.storage.moderation.enabled(chat.id, "sample_enforcement")
             )
+        requester_role_lost = False
+
         async def requester_has_role():
+            nonlocal requester_role_lost
             if exact_sample and retry_requester:
                 from .module_roles import module_allowed
-                return await module_allowed(self,bot,chat.id,retry_requester,"review",
-                                            require_delete=True,require_restrict=True)
+                allowed = await module_allowed(self,bot,chat.id,retry_requester,"review",
+                                               require_delete=True,require_restrict=True)
+                requester_role_lost = requester_role_lost or not allowed
+                return allowed
             return True
 
         async def requester_may_act():
@@ -3643,7 +3648,7 @@ class GuardEngine:
         mute_ok = False
         if action == "warn":
             if not await requester_may_act():
-                return "本群已暂停，未发送提醒"
+                return "管理员审核模块权限已变化，未发送提醒" if requester_role_lost else "本群已暂停，未发送提醒"
             try:
                 note_tier("warning", "uncertain")
                 mark_decision(warned="uncertain")
@@ -3732,7 +3737,8 @@ class GuardEngine:
             elif exact_sample and not deleted_ok:
                 # An absent/edited/deletion-denied source must never lead to a ban
                 # just because a forwarded copy scored highly.
-                return "⚠️ 原消息删除未完成（可能已删除、超时或权限不足），未追加封禁/禁言"
+                return ("⚠️ 管理员审核模块权限已变化，未追加封禁/禁言" if requester_role_lost else
+                        "⚠️ 原消息删除未完成（可能已删除、超时或权限不足），未追加封禁/禁言")
             if exact_sample and deleted_ok and action != "delete_only" and not (is_channel_speaker and action == "mute_review"):
                 self.storage.inc_metric(chat.id, "deletes")
             if source_rate_failed:
@@ -3837,7 +3843,8 @@ class GuardEngine:
             status_badge = ("⚠️ 审核配置已变化；未继续执行处罚。"
                             + ("触发消息已删除，无法撤回。" if deleted_ok else ""))
         if exact_sample and deleted_ok and not (ban_ok or mute_ok) and status_badge == "未处置":
-            status_badge = "✅ 原消息已删除；后续处罚未执行（本群已暂停）"
+            status_badge = ("✅ 原消息已删除；后续处罚未执行（管理员审核模块权限已变化）"
+                            if requester_role_lost else "✅ 原消息已删除；后续处罚未执行（本群已暂停）")
         logger.info(
             "%s chat=%s actor=%s trigger=%s score=%d del_ok=%s ban_ok=%s reason=%s preview=%s",
             status_badge,
