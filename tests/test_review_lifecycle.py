@@ -313,6 +313,43 @@ class ReviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(self.db.conn.execute("SELECT COUNT(*) FROM review_message_revision").fetchone()[0],3)
         self.assert_no_penalty()
 
+    async def test_saturated_dispatcher_observes_edit_before_concurrency_admission(self):
+        started, release = asyncio.Event(),asyncio.Event()
+        occupied = asyncio.Event()
+        release_occupants = asyncio.Event()
+        occupied_count=0
+        async def classify(**kwargs):
+            if "old spam" in kwargs["messages"][-1]["content"]:
+                started.set()
+                await release.wait()
+                return answer(True)
+            return answer()
+        async def occupy():
+            nonlocal occupied_count
+            occupied_count += 1
+            if occupied_count == 31:
+                occupied.set()
+            await release_occupants.wait()
+        self.api.side_effect=classify
+        old=self.update(300,3,20,text="old spam")
+        edit=self.update(301,3,20,text="new harmless",edited=21)
+        tasks=[asyncio.create_task(self.eng.order.process_update(old,self.submit(old)))]
+        try:
+            await asyncio.wait_for(started.wait(),2)
+            token=self.eng.capture_review_token(old.message)
+            tasks.extend(asyncio.create_task(self.eng.order.process_update(Update(1000+i),occupy())) for i in range(31))
+            await asyncio.wait_for(occupied.wait(),2)
+            tasks.append(asyncio.create_task(self.eng.order.process_update(edit,self.submit(edit))))
+            await asyncio.sleep(0.01)
+            self.assertFalse(self.eng.review_token_current(token))
+        finally:
+            release.set()
+            release_occupants.set()
+            await asyncio.wait_for(asyncio.gather(*tasks),2)
+        self.bot.delete_message.assert_not_awaited()
+        self.assert_no_penalty()
+        self.assertEqual(self.row()["first_review_status"],"done")
+
     async def test_ingress_marks_edit_even_while_original_group0_is_blocked(self):
         entered,release=asyncio.Event(),asyncio.Event()
         original=self.update(110,10,20,text="old content")

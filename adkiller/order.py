@@ -66,6 +66,15 @@ class MessageOrder(BaseUpdateProcessor):
         finally:
             self._observation.reset(token)
 
+    async def process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
+        # PTB's implementation waits on its concurrency semaphore before
+        # calling do_process_update. The only extension is this observation;
+        # the superclass still owns admission, semaphore and actual dispatch.
+        # Otherwise an edit queued behind 32 slow reviews would remain invisible
+        # to the currently running old review until a slot opened.
+        with self.observing(update):
+            await super().process_update(update,coroutine)
+
     async def do_process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
         msg = (update.message or update.edited_message) if isinstance(update, Update) else None
         with self.observing(update):
