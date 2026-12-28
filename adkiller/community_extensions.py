@@ -18,6 +18,7 @@ from telegram.constants import ChatMemberStatus, ChatType, MessageEntityType
 from telegram.error import BadRequest, TelegramError
 
 from .community_extensions_store import ExtensionStore
+from .community_points import CommunityPoints, TITLE as POINTS_TITLE
 
 logger = logging.getLogger(__name__)
 COMMUNITY_EXTENSION_PATTERN = r"^ce:[a-z0-9:_-]{1,58}$"
@@ -44,6 +45,9 @@ FORMS = {
     "photo": "请直接回复一张照片保存为封面；输入 - 使用主题纯色封面。",
     "rules": "请回复本群的具体群规（最多 1000 字）。输入 - 恢复默认。",
     "contact": "请回复管理员联系入口（仅 https://t.me/用户名），或输入 - 清除。",
+    "points_daily": "请回复每日签到奖励积分（1–100）。",
+    "points_zone": "请回复群签到时区的 UTC 偏移，例如 +08:00（-12:00 至 +14:00，固定偏移）。",
+    "points_task": "请回复至少三行：\n任务名称（60 字内）\n奖励积分（1–1000）\n完成要求及如何提供凭据（最多 500 字）。积分仅供社区荣誉，不得兑换或下注。",
 }
 PALETTES = {
     "blue": ("#19355d", "#3262a7", "蓝色"),
@@ -137,6 +141,7 @@ class CommunityExtensions:
     def __init__(self, engine):
         self.engine = engine
         self.store = ExtensionStore(engine.storage.conn)
+        self.points = CommunityPoints(self)
         self.pending: dict[tuple[int, int], InputDraft] = {}
         self.origins: dict[tuple[int, int], tuple[int | None, float]] = {}
         self.last_posts: dict[tuple[int, str], float] = {}
@@ -247,6 +252,7 @@ class CommunityExtensions:
     def on_leave(self, chat, user):
         if self._known(chat):
             self.store.leave(chat, user)
+            self.points.store.leave(chat, user, int(time.time()))
 
     async def on_join(self, bot, chat, user):
         cid = chat.id
@@ -360,13 +366,15 @@ class CommunityExtensions:
         ):
             if live and values[feature]:
                 rows.append([_button(title, action)])
+        if self.points.enabled(chat):
+            rows.append([_button(POINTS_TITLE, "ce:pm:home")])
         if live and values["onboarding"]:
             if not values["transparency"]:
                 rows.append([_button("📋 阅读群规", "ce:rules")])
             if values["ack"]:
                 rows.append([_button("确认已读", "ce:ack")])
         return (
-            "👥 群运营服务\n选择一个项目。徽章和报名状态仅向本人显示。"
+            "👥 群运营服务\n选择一个项目。徽章、报名和个人积分状态仅向本人显示。"
             if rows else "本群暂未开放群运营服务。",
             _markup(rows) if rows else None,
         )
@@ -401,6 +409,8 @@ class CommunityExtensions:
             await msg.reply_text(text, reply_markup=markup)
 
     def _admin_render(self, chat, page="home", offset=0):
+        if page == "points":
+            return self.points.admin_view(chat)
         values = self.store.settings(chat)
         live = self._pilot(chat)
         rows = []
@@ -409,6 +419,8 @@ class CommunityExtensions:
             text = "👥 群运营管理\n" + ("选择要管理的模块。" if live else "运营模块当前未开放试点；可预先配置，群内不会执行。")
             for feature, label in FEATURES.items():
                 rows.append([_button(f"{label} · {'开' if values[feature] else '关'}", f"{prefix}:{feature}:0")])
+            points = self.points.store.settings(chat)
+            rows.append([_button(f"{POINTS_TITLE} · {'开' if points['enabled'] else '关'}", f"ce:pa:{chat}:home")])
             return text, _markup(rows)
         text = f"{FEATURES[page]} · {'已开启' if values[page] else '已关闭'}"
         if not live:
@@ -533,7 +545,7 @@ class CommunityExtensions:
         feature = {
             "resource": "resources", "event": "events", "announcement": "announcements",
             "badge": "badges", "contact": "transparency", "rules": "onboarding",
-        }.get(field, "welcome")
+        }.get(field, "points" if field.startswith("points_") else "welcome")
         self.pending[identity] = InputDraft(
             secrets.token_hex(6), feature, field, target, actor, query.message.chat.id,
             thread, sent.message_id, time.monotonic() + 900, row,
@@ -583,6 +595,8 @@ class CommunityExtensions:
         now = int(time.time())
         lines = raw.strip().splitlines()
         field = draft.field
+        if field.startswith("points_"):
+            return await self.points.save_input(draft, raw)
         if field == "resource":
             if len(lines) not in (2, 3):
                 raise ValueError("资料应填写两至三行。")
@@ -830,6 +844,12 @@ class CommunityExtensions:
         parts = query.data.split(":")
         action = parts[1]
         msg, actor = query.message, query.from_user.id
+        if action == "pa":
+            await self.points.admin_callback(query, bot, parts)
+            return
+        if action == "pm":
+            await self.points.member_callback(query, bot, parts)
+            return
         if action == "previewonly":
             await query.answer("这是私聊预览；不会执行任何群操作。", show_alert=True)
             return
