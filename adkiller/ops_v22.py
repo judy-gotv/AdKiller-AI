@@ -432,6 +432,7 @@ class OpsV22:
                                 member=None
                             if (member is None or not (member.status=="creator" or (member.status=="administrator"
                                  and getattr(member,"can_restrict_members",False))) or not await self.permitted(context.bot,cid,uid)
+                                 or not await module_allowed(self.engine,context.bot,cid,gs.log_chat_id,"config",member=member,require_restrict=True)
                                  or self.engine.get_group_settings(cid).log_chat_id!=gs.log_chat_id
                                  or not self.engine.storage.moderation.enabled(cid,"dm_log")):
                                 notice="未开启：无法核实接收人当前管理权限或配置已变化。"

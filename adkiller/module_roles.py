@@ -109,7 +109,9 @@ async def module_allowed(engine, bot, cid, uid, module, *, member=None, require_
         member = await live_member(bot, cid, uid)
     # Role read AFTER asynchronous Telegram lookup: a revoked assignment never
     # survives that wait. Even global Bot owners need live Telegram authority.
-    if not _current_admin(member) or getattr(getattr(member, "user", None), "id", None) != uid or getattr(member.user, "is_bot", False):
+    if (not engine.is_group_allowed(cid) or not engine.storage.has_group(cid)
+            or not _current_admin(member) or getattr(getattr(member, "user", None), "id", None) != uid
+            or getattr(member.user, "is_bot", False)):
         return False
     if require_delete and member.status != "creator" and not getattr(member, "can_delete_messages", False):
         return False

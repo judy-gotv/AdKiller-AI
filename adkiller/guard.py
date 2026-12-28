@@ -3523,19 +3523,23 @@ class GuardEngine:
             return (cache_revision is None or self.audit_cache_revision(chat.id) == cache_revision) and self.automatic_enforcement_allowed(chat.id) and (
                 not exact_sample or self.storage.moderation.enabled(chat.id, "sample_enforcement")
             )
-        async def requester_may_act():
+        async def requester_has_role():
             if exact_sample and retry_requester:
                 from .module_roles import module_allowed
-                if not await module_allowed(self,bot,chat.id,retry_requester,"review",
-                                            require_delete=True,require_restrict=True):
-                    return False
-            return may_act()
+                return await module_allowed(self,bot,chat.id,retry_requester,"review",
+                                            require_delete=True,require_restrict=True)
+            return True
+
+        async def requester_may_act():
+            return await requester_has_role() and may_act()
 
         if cache_revision is not None and self.audit_cache_revision(chat.id) != cache_revision:
             return "审核配置已变化，旧裁决已停止处置"
         if exact_sample and (not gs.enabled or not self.storage.moderation.enabled(chat.id, "sample_enforcement")):
             return "本群样本查杀已关闭或暂停，未处置"
-        live_now = await requester_may_act()
+        if not await requester_has_role():
+            return "管理员审核模块权限已变化，未执行处置"
+        live_now = may_act()
         if exact_sample and not live_now and not gs.dry_run:
             return "管理员模块权限、审核设置或原消息状态已变化，未执行处置"
         shadow = gs.dry_run or not live_now
