@@ -90,11 +90,16 @@ jobs:
         with:
           ref: ${{ needs.test.outputs.revision || github.sha }}
           persist-credentials: false
+      - name: Require the media smoke test and fixtures
+        id: fixtures
+        run: |
+          test -s tests/container_media_smoke.py
+          test -s tests/fixtures/moderation-zh.jpg
+          test -s tests/fixtures/moderation-qr.jpg
       - name: Set up Docker Buildx
-        if: hashFiles('tests/container_media_smoke.py') != ''
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build and run the candidate offline
-        if: hashFiles('tests/container_media_smoke.py') != ''
+        id: candidate_smoke
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -104,6 +109,14 @@ jobs:
           docker run --rm --network none --platform "linux/$ARCH" \
             -v "$PWD/tests:/smoke:ro" --entrypoint python "adkiller-smoke:$ARCH" \
             -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
+      - name: Summarize native candidate verification
+        if: always()
+        env:
+          ARCH: ${{ matrix.arch }}
+          FIXTURES: ${{ steps.fixtures.outcome }}
+          SMOKE: ${{ steps.candidate_smoke.outcome }}
+        run: |
+          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [test, image-smoke]
@@ -182,8 +195,14 @@ jobs:
         with:
           ref: ${{ needs.test.outputs.revision }}
           persist-credentials: false
+      - name: Require the media smoke test and fixtures
+        id: fixtures
+        run: |
+          test -s tests/container_media_smoke.py
+          test -s tests/fixtures/moderation-zh.jpg
+          test -s tests/fixtures/moderation-qr.jpg
       - name: Run the published platform offline on native hardware
-        if: hashFiles('tests/container_media_smoke.py') != ''
+        id: published_smoke
         env:
           IMAGE: ${{ needs.publish.outputs.image }}
           DIGEST: ${{ needs.publish.outputs.digest }}
@@ -195,6 +214,14 @@ jobs:
           docker run --rm --pull always --network none --platform "linux/$ARCH" \
             -v "$PWD/tests:/smoke:ro" --entrypoint python "$IMAGE@$DIGEST" \
             -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
+      - name: Summarize native published-image verification
+        if: always()
+        env:
+          ARCH: ${{ matrix.arch }}
+          FIXTURES: ${{ steps.fixtures.outcome }}
+          SMOKE: ${{ steps.published_smoke.outcome }}
+        run: |
+          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: [test, publish, published-smoke]
