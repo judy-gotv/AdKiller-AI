@@ -75,6 +75,37 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(len(options[0].encode()), 64)
                 self.assertEqual(self.callback_target(options[0]), expected)
 
+    async def test_v026_panels_route_and_new_optional_behaviors_default_off(self):
+        from adkiller.panel import build_start_dashboard, build_ai_config_view, build_budget_view
+        from adkiller.appeal_panel import build_view
+        cid = self.group.id
+        gs = self.engine.get_group_settings(cid, "Testing")
+        _, group = build_panel_view(self.engine, gs)
+        _, dashboard = build_start_dashboard(self.engine, self.user.id)
+        _, ai_config = build_ai_config_view(self.engine)
+        _, budget = build_budget_view(self.engine, gs)
+        _, appeals = build_view(self.engine, cid)
+        _, community = self.engine.community_extensions._admin_render(cid)
+        def assert_route(markup, prefix, expected):
+            options = [b.callback_data for row in markup.inline_keyboard for b in row
+                       if b.callback_data and b.callback_data.startswith(prefix)]
+            self.assertTrue(options, f"Missing panel button: {prefix}")
+            for value in options:
+                self.assertLessEqual(len(value.encode()), 64)
+                self.assertEqual(self.callback_target(value), expected)
+        for prefix in ("cfg:budget_menu:", "cfg:appeal_menu:", "cfg:sample_menu:"):
+            assert_route(group, prefix, "handle_callback")
+        assert_route(dashboard, "sample:queue:", "handle_sample_callback")
+        assert_route(ai_config, "aiconf:backup", "handle_callback")
+        assert_route(budget, "cfg:budget_", "handle_callback")
+        assert_route(appeals, "cfg:appeal_", "handle_callback")
+        assert_route(community, "ce:pa:", "community_extension_callback")
+        self.assertFalse(self.engine.llm.backup_enabled)
+        self.assertEqual(self.engine.ai_usage.limits(cid), (0, 0))
+        self.assertFalse(self.engine.community_extensions.points.store.settings(cid)["enabled"])
+        self.assertFalse(self.app.bot_data["sample_actions"].enabled(cid))
+        self.assertFalse(self.engine.storage.moderation.route(cid).explicit)
+
     async def test_report_and_legacy_manual_command_are_distinct(self):
         commands = {}
         for handler in self.app.handlers[0]:

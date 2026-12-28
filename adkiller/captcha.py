@@ -224,6 +224,19 @@ class SimpleCaptchaManager:
             if entry.chat_id == chat_id:
                 self._finish(entry, "stale")
 
+    async def stop(self) -> None:
+        """Cancel local timers before closing SQLite; preserve durable challenge phases."""
+        entries = list(self.pending.values())
+        tasks = {entry.task for entry in entries if entry.task and not entry.task.done()}
+        for entry in entries:
+            entry.invalidated = True
+        self.pending.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._resolving.clear()
+
     async def restore_pending(self, bot: Any) -> None:
         """Resume still-live proven challenges; retire expired/legacy/in-flight records safely."""
         if not self.storage:

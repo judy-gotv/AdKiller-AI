@@ -235,6 +235,7 @@ async def _post_shutdown(app: Application) -> None:
     await engine.ops_v22.stop_runtime()
     await engine.community_extensions.stop()
     await app.bot_data["community"].stop()
+    await engine.captcha.stop()
     engine.cancel_pending_delete_tasks()
     await engine.cas.close()
     await engine.llm.close()

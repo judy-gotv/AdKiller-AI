@@ -95,6 +95,23 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(old.get_captcha(CID,UID))
         self.assertEqual(old.captcha_summary(CID)["stale"],1)
 
+    async def test_shutdown_cancels_timers_preserving_durable_pending_challenge(self):
+        entry = self.save()
+        bot = bot_for(owned(entry))
+        resumed = await self.recover(bot)
+        timer = resumed.task
+        self.assertFalse(timer.done())
+        await self.cap.stop()
+        self.assertTrue(timer.done())
+        self.assertFalse(self.cap.pending)
+        self.assertEqual(self.db.get_captcha(CID, UID)["phase"], "pending")
+        self.assert_no_mutation(bot)
+        # New process can safely reconcile the preserved card, not kick.
+        self.cap = SimpleCaptchaManager(self.db)
+        recovered = await self.recover(bot)
+        self.assertTrue(recovered.recovered)
+        await self.cap.stop()
+
     async def test_already_expired_on_restart_never_kicks_even_during_mute_grace(self):
         entry = self.save(expires=time.time()-1)
         bot = bot_for(owned(entry))
