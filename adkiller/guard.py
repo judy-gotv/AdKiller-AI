@@ -3225,8 +3225,12 @@ class GuardEngine:
                                 pure_verdict.cached_tokens,
                             )
                         self._assert_review_current()
-                        if verdict_conflicts(pure_verdict):
-                            raise AIContradiction("纯内容裁决矛盾")
+                        if verdict_conflicts(pure_verdict) or not pure_verdict.is_spam:
+                            # A real negative independent response (even with a
+                            # consistent label/score) disagrees with the positive
+                            # actor verdict here. Never treat this as mere quota
+                            # exhaustion; keep the uncertainty for human review.
+                            raise AIContradiction("纯内容独立复核与原广告裁决不一致")
                         if (pure_verdict.is_spam and pure_verdict.score >= gs.spam_score
                                 and (not image_data_url or pure_verdict.used_vision)):
                             self.spam_cache.remember(
@@ -3234,7 +3238,28 @@ class GuardEngine:
                             )
                     except ReviewSuperseded:
                         raise
-                    except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged) as exc:
+                    except AIBudgetExceeded as exc:
+                        self._assert_review_current()
+                        # This second request only enables a shared cache for FUTURE actors.
+                        # An actual, already successful raw positive verdict for the present
+                        # member remains authoritative when the optional quota is exhausted.
+                        # Do not waive a failed primary, boosted border-line score, budget
+                        # bookkeeping failure, or stale policy/session.
+                        if (ai_confirmed and not used_basic_rules and not ai_failed
+                                and raw_content_score >= max(65, gs.spam_score)
+                                and exc.__cause__ is None):
+                            if await defer_stale(profile):
+                                return
+                            self.storage.inc_metric(cid, "cache_review_budget_skips")
+                            logger.info("可选共享缓存复核额度不足 chat=%s msg=%s；不写缓存，保留原始有效裁决",
+                                        cid, msg.message_id)
+                            verdict_reason += "（可选纯内容缓存复核额度不足，未写入共享缓存）"
+                        else:
+                            await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
+                                reserved_first=reserved_first,reserved_layered=reserved_layered,
+                                is_channel_speaker=is_channel_speaker)
+                            return
+                    except (AIContradiction, AIReviewPolicyChanged) as exc:
                         self._assert_review_current()
                         await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
                             reserved_first=reserved_first,reserved_layered=reserved_layered,
@@ -3391,11 +3416,30 @@ class GuardEngine:
             logger.warning("发送团伙复核卡片失败: %s", exc)
 
     async def enforce_action(
+        self, bot: Any, msg: Message, gs: GroupSettings, **kwargs,
+    ) -> Optional[str]:
+        # A reservation belongs to this exact invocation only. Even if a
+        # subsequent await is cancelled, review policy changes, or the API
+        # result is ambiguous, its durable per-effect receipt settles safely.
+        tier_reservation: list[tuple[int, int, int]] = []
+        try:
+            return await self._enforce_action_impl(bot, msg, gs, tier_reservation=tier_reservation, **kwargs)
+        finally:
+            if tier_reservation:
+                try:
+                    self.mod_v22.finish_tier(*tier_reservation[0])
+                except sqlite3.Error:
+                    # Persisted pending row cannot escalate, and will be
+                    # reconciled at startup; do not replay Telegram mutations.
+                    logger.error("无法完成阶梯处置回执，保留未确认状态")
+
+    async def _enforce_action_impl(
         self,
         bot: Any,
         msg: Message,
         gs: GroupSettings,
         *,
+        tier_reservation: list[tuple[int, int, int]],
         action: str,  # "ban" | "mute_review"
         trigger_type: str,
         score: int,
@@ -3460,8 +3504,18 @@ class GuardEngine:
             action = self.mod_v22.tier(chat.id, actor_id, msg.message_id, trigger_type,
                                        action, tier_cfg, dry=shadow, now=now,
                                        confirmed_high_risk=direct_high_risk)
+            if (not shadow and self.mod_v22.tier_participates(trigger_type, tier_cfg)
+                    and action not in {"skip", "busy"}):
+                tier_reservation.append((chat.id, actor_id, msg.message_id))
             if direct_high_risk and action == "ban":
                 reason += "（明确高风险广告跳过阶梯提醒）"
+        mark_decision = getattr(self, "_decision_mark", lambda *args, **kwargs: None)
+        mark_decision("enforcement", trigger=trigger_type, action=action, effective_score=score)
+
+        def note_tier(effect, state):
+            if tier_reservation:
+                self.mod_v22.note_tier_effect(*tier_reservation[0], effect, state)
+
         def note_sample(**values):
             # Record each mutation boundary before/after the actual Telegram call.
             # Before a call the outcome is uncertain; only a confirmed return is success.
@@ -3481,7 +3535,14 @@ class GuardEngine:
             else:
                 detail = "Telegram 请求异常，结果待人工确认"
             return f"{operation}：{detail}"
-        note_sample(action=action,reason=reason[:500])
+        note_sample(action="skip" if action == "busy" else action,reason=reason[:500])
+        if action == "busy":
+            detail = "同一成员另一消息的阶梯处置尚未确认；本消息未自动处罚，请人工复核"
+            self.storage.log_action(chat.id, actor_id, None, display_name, "tier_busy",
+                                    score, detail, preview, True)
+            self._queue_review(msg, "tier_busy", detail)
+            note_sample(error=detail)
+            return detail
         if action == "skip":
             return "该消息已有阶梯处罚记录，未重复执行"
         mute_seconds = 60 * tier_cfg.get("mute_minutes", 30) if tier_cfg.get("escalation") and trigger_type != "malware_file" else 86400
@@ -3529,6 +3590,8 @@ class GuardEngine:
             if not may_act():
                 return "本群已暂停，未发送提醒"
             try:
+                note_tier("warning", "uncertain")
+                mark_decision(warned="uncertain")
                 note_sample(warned="uncertain")
                 warned = await self.moderation_rate.call(
                     chat.id, lambda: bot.send_message(
@@ -3540,12 +3603,16 @@ class GuardEngine:
                     revalidate=retry_proof.validate,
                     operation_key=("warn", msg.message_id),
                 )
+                note_tier("warning", "confirmed" if warned else "failed")
+                mark_decision(warned="confirmed" if warned else "failed")
                 note_sample(warned="confirmed" if warned else "failed")
                 if not warned:
                     note_sample(error="提醒：Telegram 未确认发送成功")
                 status_badge = ("🟡 [阶梯式处罚：已提醒，未删消息]" if warned
                                 else "⚠️ [发送阶梯提醒未成功，未出手处罚]")
             except TelegramError as exc:
+                note_tier("warning", failure_status(exc))
+                mark_decision(warned=failure_status(exc))
                 note_sample(warned=failure_status(exc),error=failure_detail("提醒",exc))
                 status_badge = ("⚠️ [Telegram 限流/安全等待，阶梯提醒未发送，未出手处罚]"
                                 if isinstance(exc, (RetryAfter, RateActionSkipped))
@@ -3571,12 +3638,18 @@ class GuardEngine:
                 if mid != msg.message_id and not self.storage.review_lifecycle.extra_current(self._active_review_token(),mid):
                     continue
                 try:
+                    if mid == msg.message_id:
+                        note_tier("deletion", "uncertain")
+                        mark_decision(deleted="uncertain")
                     note_sample(deleted="uncertain")
                     deleted = await self.moderation_rate.call(
                         chat.id, lambda mid=mid: bot.delete_message(chat.id, mid),
                         revalidate=retry_proof.validate if mid == msg.message_id else None,
                         operation_key=("delete", mid),
                     )
+                    if mid == msg.message_id:
+                        note_tier("deletion", "confirmed" if deleted else "failed")
+                        mark_decision(deleted="confirmed" if deleted else "failed")
                     note_sample(deleted="confirmed" if deleted else "failed")
                     if not deleted:
                         note_sample(error="删除：Telegram 返回未成功")
@@ -3586,6 +3659,9 @@ class GuardEngine:
                         if wb := getattr(self.storage, "workbench", None):
                             wb.clear_message(chat.id, mid)
                 except TelegramError as exc:
+                    if mid == msg.message_id:
+                        note_tier("deletion", failure_status(exc))
+                        mark_decision(deleted=failure_status(exc))
                     note_sample(deleted=failure_status(exc),error=failure_detail("删除",exc))
                     if mid == msg.message_id and isinstance(exc, (RetryAfter, RateActionSkipped, RateActionUncertain)):
                         source_rate_failed = True
@@ -3619,6 +3695,8 @@ class GuardEngine:
                 elif user and may_act():
                     try:
                         until = int(time.time() + mute_seconds)
+                        note_tier("punishment", "uncertain")
+                        mark_decision(muted="uncertain")
                         note_sample(muted="uncertain")
                         # A successful deletion has removed the source; do not
                         # replay a late restriction even on an explicit RetryAfter.
@@ -3626,6 +3704,8 @@ class GuardEngine:
                             chat.id, lambda: bot.restrict_chat_member(chat.id, user.id, permissions=MUTE_PERMS, until_date=until),
                             operation_key=("punish", actor_id),
                         )
+                        note_tier("punishment", "confirmed" if restricted else "failed")
+                        mark_decision(muted="confirmed" if restricted else "failed")
                         note_sample(muted="confirmed" if restricted else "failed")
                         if not restricted:
                             raise BadRequest("限制成员未确认成功")
@@ -3635,6 +3715,8 @@ class GuardEngine:
                         status_badge = (f"⚖️ [疑似灰区：禁言 {mute_seconds // 60} 分钟，请复核]"
                                         + (" 已删触发消息。" if deleted_ok else " 未删触发消息。"))
                     except TelegramError as exc:
+                        note_tier("punishment", failure_status(exc))
+                        mark_decision(muted=failure_status(exc))
                         note_sample(muted=failure_status(exc),error=failure_detail("禁言",exc))
                         status_badge = ("⚠️ [Telegram 限流/安全等待，禁言未执行，请人工复核]"
                                         if isinstance(exc, (RetryAfter, RateActionSkipped))
@@ -3643,20 +3725,28 @@ class GuardEngine:
             elif action == "ban" and may_act():
                 try:
                     if is_channel_speaker and msg.sender_chat:
+                        note_tier("punishment", "uncertain")
+                        mark_decision(banned="uncertain")
                         note_sample(banned="uncertain")
                         banned = await self.moderation_rate.call(
                             chat.id, lambda: bot.ban_chat_sender_chat(chat.id, msg.sender_chat.id),
                             operation_key=("punish", actor_id),
                         )
+                        note_tier("punishment", "confirmed" if banned else "failed")
+                        mark_decision(banned="confirmed" if banned else "failed")
                         note_sample(banned="confirmed" if banned else "failed")
                         if not banned:
                             raise BadRequest("封禁频道未确认成功")
                     elif user:
+                        note_tier("punishment", "uncertain")
+                        mark_decision(banned="uncertain")
                         note_sample(banned="uncertain")
                         banned = await self.moderation_rate.call(
                             chat.id, lambda: bot.ban_chat_member(chat.id, user.id, revoke_messages=True),
                             operation_key=("punish", actor_id),
                         )
+                        note_tier("punishment", "confirmed" if banned else "failed")
+                        mark_decision(banned="confirmed" if banned else "failed")
                         note_sample(banned="confirmed" if banned else "failed")
                         if not banned:
                             raise BadRequest("封禁成员未确认成功")
@@ -3672,6 +3762,8 @@ class GuardEngine:
                                     else "🛡 [AI-智能广告杀手已永久封禁，未另行删除触发消息]")
                 except TelegramError as exc:
                     logger.error("封禁 %s 失败: %s", actor_id, exc)
+                    note_tier("punishment", failure_status(exc))
+                    mark_decision(banned=failure_status(exc))
                     note_sample(banned=failure_status(exc),error=failure_detail("封禁",exc))
                     status_badge = ("⚠️ [Telegram 限流/安全等待，封禁未执行，请人工复核]"
                                     if isinstance(exc, (RetryAfter, RateActionSkipped))
@@ -3683,6 +3775,8 @@ class GuardEngine:
                         reason=reason, duration="永久封禁",
                     )
 
+        if tier_reservation:
+            self.mod_v22.finish_tier(*tier_reservation[0])
         if (cache_revision is not None and self.audit_cache_revision(chat.id) != cache_revision
                 and not (ban_ok or mute_ok) and status_badge == "未处置"):
             status_badge = ("⚠️ 审核配置已变化；未继续执行处罚。"

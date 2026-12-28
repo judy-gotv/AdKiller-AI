@@ -445,6 +445,7 @@ def build_budget_view(engine: GuardEngine, gs: GroupSettings, *, notice=""):
     cid = gs.chat_id
     req_limit, tok_limit = engine.ai_usage.limits(cid)
     req, charged, actual, unknown = engine.ai_usage.today(cid)
+    cache_skips = engine.storage.get_today_metrics(cid).get("cache_review_budget_skips", 0)
     text = (
         f"📊 本群 AI 安全与每日预算 · {gs.chat_title or cid}\n"
         "• AI 标签/评分矛盾：同一输入自动复核一次；仍矛盾则不处罚、不入广告缓存，记录人工检查并提醒主人。\n"
@@ -454,7 +455,8 @@ def build_budget_view(engine: GuardEngine, gs: GroupSettings, *, notice=""):
         f"• 服务商已上报 Token：{actual}；未确认消耗的尝试：{unknown}\n"
         "• 每日 UTC 00:00（北京时间 08:00）更新额度。0 = 不限制。\n"
         "• 请求上限严格执行；Token 发送前按估算预留、响应后按实际结算，单次实际用量可能超估算；并非服务商账单上限。\n"
-        "• 额度不足暂停 AI 语义处罚并提醒主人，确定性本地硬防照常工作。仅主人可改额度。\n"
+        "• 初次裁决或必要复核额度不足时暂停 AI 语义处罚并提醒主人，确定性本地硬防照常工作。仅主人可改额度。\n"
+        f"• 已有独立、明确高风险 AI 裁决时，额度不足只跳过可选纯内容共享缓存复核，不突破额度；本群今日运行统计跳过 {cache_skips} 次。最终仍按现有群策略处置。\n"
         "• 私聊样本尚未归属群组、启动与主人主动全局自检，不计入单群额度。"
     )
     if notice:
@@ -957,7 +959,7 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
         if await shop_start(update, context):
             return
-    if len(args) == 1 and args[0].startswith("mv22_"):
+    if len(args) == 1 and args[0].startswith(("mv22_", "mv22t_")):
         from .moderation_v22 import handle_start
 
         if await handle_start(update, context):

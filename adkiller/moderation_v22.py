@@ -120,7 +120,21 @@ class ModerationV22:
         shadow_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(mv22_shadow_review)")}
         if "session_generation" not in shadow_cols:
             self.conn.execute("ALTER TABLE mv22_shadow_review ADD COLUMN session_generation INTEGER NOT NULL DEFAULT 0")
+        # Existing 0.2.7 rows record a decision made before Telegram response,
+        # NOT evidence of successful punishment. Preserve them for audit/dedup;
+        # never treat them as confirmed strikes upon upgrade.
+        strike_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(mv22_strikes)")}
+        for col, ddl in {
+            "outcome": "TEXT NOT NULL DEFAULT 'legacy'",
+            "warning_state": "TEXT NOT NULL DEFAULT 'not_sent'",
+            "deletion_state": "TEXT NOT NULL DEFAULT 'not_sent'",
+            "punishment_state": "TEXT NOT NULL DEFAULT 'not_sent'",
+            "finished_at": "REAL",
+        }.items():
+            if col not in strike_cols:
+                self.conn.execute(f"ALTER TABLE mv22_strikes ADD COLUMN {col} {ddl}")
         self.conn.commit()
+        self.recover_tier_reservations()
 
     def settings(self, cid: int) -> dict[str, int]:
         config = {key: v[0] for key, v in _CONFIG.items()}
@@ -192,9 +206,13 @@ class ModerationV22:
             (cid, uid, started - config["join_window"]),
         ).fetchone() is not None
 
+    @staticmethod
+    def tier_participates(trigger: str, config: dict[str, int]) -> bool:
+        return bool(config.get("escalation") and trigger in _MEDIUM_CASES)
+
     def tier(self, cid: int, uid: int, mid: int, trigger: str, proposed: str,
              config: dict[str, int], *, dry: bool, now: float, confirmed_high_risk: bool = False) -> str:
-        if not config.get("escalation") or trigger not in _MEDIUM_CASES:
+        if not self.tier_participates(trigger, config):
             return proposed
         min_time = now - config["strike_hours"] * 3600
         with self.conn:
@@ -204,23 +222,103 @@ class ModerationV22:
             ).fetchone()
             if existing:
                 return existing[0] if dry else "skip"
-            # Count events rather than edits or automated repeated moderation of one message.
+            # While a different exact message is in progress, do not choose a
+            # second concurrent punishment using stale count or send two first
+            # warnings which could race straight into the ban tier.
+            if not dry and self.conn.execute(
+                "SELECT 1 FROM mv22_strikes WHERE chat=? AND uid=? AND outcome='pending' LIMIT 1",
+                (cid, uid),
+            ).fetchone():
+                return "busy"
+            # Count only COMPLETE confirmed Telegram actions. A failed warning,
+            # interrupted request, partial delete/restrict, or legacy unproven
+            # strike does not move a different message to a higher tier.
             count = self.conn.execute(
-                "SELECT COUNT(*) FROM mv22_strikes WHERE chat=? AND uid=? AND occurred>=?",
+                "SELECT COUNT(*) FROM mv22_strikes WHERE chat=? AND uid=? AND occurred>=? AND outcome='confirmed'",
                 (cid, uid, min_time),
             ).fetchone()[0] + 1
-            # Only a positive raw AI verdict / independently verified AI cache
-            # at the current ban threshold can skip the ladder. A gray-zone
-            # verdict, locally scored result or escalation-only boost cannot.
+            # Preserve the independent, explicitly opted-in, raw high-risk bypass.
             direct = (config.get("high_risk_direct") and confirmed_high_risk and proposed == "ban"
                       and trigger in {"ai_text", "ai_vision", "edited_ai", "spam_cache"})
             action = ("ban" if direct else "warn" if count == 1 else
                       ("ban" if proposed == "ban" and count >= config["ban_after"] else "mute_review"))
             if not dry:
-                self.conn.execute("DELETE FROM mv22_strikes WHERE chat=? AND uid=? AND occurred<?",
+                self.conn.execute("DELETE FROM mv22_strikes WHERE chat=? AND uid=? AND occurred<? AND outcome<>'pending'",
                                   (cid, uid, now - _CONFIG["strike_hours"][2] * 3600))
-                self.conn.execute("INSERT INTO mv22_strikes VALUES (?,?,?,?,?)", (cid, uid, mid, now, action))
+                self.conn.execute(
+                    "INSERT INTO mv22_strikes(chat,uid,mid,occurred,action,outcome) VALUES (?,?,?,?,?,'pending')",
+                    (cid, uid, mid, now, action),
+                )
             return action
+
+    def note_tier_effect(self, cid: int, uid: int, mid: int, effect: str, state: str) -> None:
+        """Persist an exact mutation boundary; no transaction spans Telegram awaits.
+
+        Before dispatch the effect is uncertain. A later success/definite rejection
+        settles it; cancellation/process interruption never fabricates success.
+        Only the caller's newly reserved row may be updated.
+        """
+        cols = {"warning": "warning_state", "deletion": "deletion_state", "punishment": "punishment_state"}
+        if effect not in cols or state not in {"uncertain", "confirmed", "failed"}:
+            raise ValueError("invalid tier effect")
+        col = cols[effect]
+        with self.conn:
+            self.conn.execute(
+                f"UPDATE mv22_strikes SET {col}=? WHERE chat=? AND uid=? AND mid=? AND outcome='pending'",
+                (state, cid, uid, mid),
+            )
+
+    def finish_tier(self, cid: int, uid: int, mid: int) -> str | None:
+        """Classify actual effects once. A partially completed action never advances."""
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT action,warning_state,deletion_state,punishment_state FROM mv22_strikes "
+                "WHERE chat=? AND uid=? AND mid=? AND outcome='pending'",
+                (cid, uid, mid),
+            ).fetchone()
+            if row is None:
+                return None
+            action, warning, deletion, punishment = row
+            required = ((warning,) if action == "warn" else (deletion,) if action == "delete_only"
+                        else (deletion, punishment))
+            if all(state == "confirmed" for state in required):
+                outcome = "confirmed"
+            elif "confirmed" in required:
+                outcome = "partial"
+            elif "uncertain" in required:
+                outcome = "uncertain"
+            else:
+                outcome = "failed"
+            self.conn.execute(
+                "UPDATE mv22_strikes SET outcome=?,finished_at=? WHERE chat=? AND uid=? AND mid=? AND outcome='pending'",
+                (outcome, time.time(), cid, uid, mid),
+            )
+            return outcome
+
+    def recover_tier_reservations(self) -> None:
+        """Single-bot startup only: settle persisted effects, never replay actions."""
+        rows = self.conn.execute("SELECT chat,uid,mid FROM mv22_strikes WHERE outcome='pending'").fetchall()
+        for cid, uid, mid in rows:
+            self.finish_tier(cid, uid, mid)
+
+    def tier_stats(self, cid: int, *, now: float | None = None) -> dict[str, int]:
+        now = time.time() if now is None else now
+        start = now - self.settings(cid)["strike_hours"] * 3600
+        stats = dict.fromkeys(("confirmed", "failed", "uncertain", "partial", "pending", "legacy"), 0)
+        for key, count in self.conn.execute(
+            "SELECT outcome,COUNT(*) FROM mv22_strikes WHERE chat=? AND (occurred>=? OR outcome='pending') GROUP BY outcome",
+            (cid, start),
+        ):
+            if key in stats:
+                stats[key] = int(count)
+        return stats
+
+    def tier_receipts(self, cid: int):
+        return self.conn.execute(
+            "SELECT uid,mid,occurred,action,outcome,warning_state,deletion_state,punishment_state "
+            "FROM mv22_strikes WHERE chat=? ORDER BY occurred DESC,mid DESC LIMIT 8",
+            (cid,),
+        ).fetchall()
 
     def shadow_review(self, cid: int, uid: int, mid: int, limit: int, *, generation: int = 0) -> bool:
         now = time.time()
@@ -418,6 +516,7 @@ def _home(engine, cid: int, bot, note: str = ""):
         rows.append([b("提前结束本轮守护", "raid_clear")])
     if getattr(bot, "username", None):
         rows.append([InlineKeyboardButton("私聊：审核样本测试", url=f"https://t.me/{bot.username}?start=mv22_{abs(cid)}")])
+        rows.append([InlineKeyboardButton("私聊：阶梯处置回执", url=f"https://t.me/{bot.username}?start=mv22t_{abs(cid)}")])
     rows.append([InlineKeyboardButton("返回主面板", callback_data=f"cfg:open:{cid}")])
     if not engine.llm.is_configured:
         outage = "未配置模型"
@@ -427,6 +526,7 @@ def _home(engine, cid: int, bot, note: str = ""):
         outage = "暂时降级（确定性防护继续；启用本地规则时仅供复核）"
     else:
         outage = "按需调用（故障时自动降级）"
+    receipt = engine.mod_v22.tier_stats(cid)
     text = (
         "🛡 审核保护设置\n"
         f"运行模式：{'暂停' if not gs.enabled else ('试运行（只记录拟处置）' if gs.dry_run else '自动处置')}\n"
@@ -435,7 +535,10 @@ def _home(engine, cid: int, bot, note: str = ""):
         f"群守护：{opts['join_window']} 秒内 {opts['join_count']} 人，持续 {opts['raid_seconds'] // 60} 分钟"
         f"；当前{'剩余 ' + str(remaining) + ' 秒' if remaining else '未触发'}。只限制本轮新人的链接和媒体。\n"
         f"阶梯：提醒 → 禁言 {opts['mute_minutes']} 分钟 → 第 {opts['ban_after']} 次高风险可封禁；"
-        f"累计 {opts['strike_hours']} 小时。CAS 等硬规则不改。\n"
+        f"累计 {opts['strike_hours']} 小时，仅完全确认执行的处置才计入下一阶。CAS 等硬规则不改。\n"
+        f"阶梯执行回执（累计窗口）：成功 {receipt['confirmed']} / 失败 {receipt['failed']} / "
+        f"部分完成 {receipt['partial']} / 未知 {receipt['uncertain']} / 进行中 {receipt['pending']} / "
+        f"旧版未核实 {receipt['legacy']}。失败、不完整或未知不升级；同消息不自动重放。\n"
         f"明确高风险广告跳过首次提醒：{'开启' if opts['high_risk_direct'] else '关闭'}"
         f"（{'生效' if opts['high_risk_direct'] and opts['escalation'] and active else '阶梯开启且试点可用时生效'}）。\n"
         f"仅 AI 明确广告且原始风险分达到本群封禁阈值 {gs.spam_score} 分时按当前模式直接处置；"
@@ -453,6 +556,26 @@ def _home(engine, cid: int, bot, note: str = ""):
 
     )
     return text + ("\n\n" + note if note else ""), InlineKeyboardMarkup(rows)
+
+
+def _tier_receipts(engine, cid: int):
+    stats = engine.mod_v22.tier_stats(cid)
+    states = {"confirmed": "已确认", "failed": "失败/未执行", "partial": "部分完成",
+              "uncertain": "结果未知", "pending": "进行中", "legacy": "旧版未核实", "not_sent": "未发送"}
+    actions = {"warn": "提醒", "mute_review": "删除+禁言", "ban": "删除+封禁", "delete_only": "删除"}
+    lines = [
+        "📋 本群阶梯处置回执（最近 8 条）",
+        "仅完整成功且处于累计窗口内的处置才计入下一阶，旧版记录未核实、不计数；不自动重放。",
+        "累计窗口：" + " / ".join(f"{states[k]} {v}" for k, v in stats.items()),
+    ]
+    for uid, mid, stamp, action, outcome, warned, deleted, punishment in engine.mod_v22.tier_receipts(cid):
+        when = time.strftime("%m-%d %H:%M UTC", time.gmtime(stamp))
+        lines.append(f"用户 {uid} · 消息 #{mid} · {when} · {actions.get(action, action)}：{states.get(outcome, '未知')}")
+        if outcome != "legacy":
+            lines.append(f"提醒 {states.get(warned, '未知')} / 原消息删除 {states.get(deleted, '未知')} / "
+                         f"封禁或禁言 {states.get(punishment, '未知')}")
+    rows = [[InlineKeyboardButton("刷新", callback_data=f"mv22:{cid}:tier_receipts")]]
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 def _samples(engine, cid: int, note: str = ""):
@@ -509,18 +632,19 @@ async def _authorized(engine, bot, cid, sender) -> bool:
 
 async def handle_start(update, context) -> bool:
     args = list(getattr(context, "args", ()) or [])
-    if len(args) != 1 or not re.fullmatch(r"mv22_\d{1,19}", args[0]):
+    if len(args) != 1 or not re.fullmatch(r"mv22t?_\d{1,19}", args[0]):
         return False
     msg = getattr(update, "effective_message", None) or getattr(update, "message", None)
     sender = getattr(update, "effective_user", None)
-    cid = -int(args[0][5:])
+    receipts = args[0].startswith("mv22t_")
+    cid = -int(args[0].split("_", 1)[1])
     if not msg or msg.chat.type != ChatType.PRIVATE:
         return False
     engine = context.application.bot_data["engine"]
     if not await _authorized(engine, context.bot, cid, sender):
         await msg.reply_text("此面板仅限有管理权限的用户使用。")
         return True
-    text, keyboard = _samples(engine, cid)
+    text, keyboard = _tier_receipts(engine, cid) if receipts else _samples(engine, cid)
     await msg.reply_text(text, reply_markup=keyboard)
     return True
 
@@ -540,13 +664,20 @@ async def handle_panel(update, context) -> None:
     ):
         await q.answer("没有权限", show_alert=True)
         return
-    if (action.startswith("sample") or action == "cancel") and not private:
+    if (action.startswith("sample") or action in {"cancel", "tier_receipts"}) and not private:
         await q.answer("请在私聊中操作", show_alert=True)
         return
-    if not pilot_moderation(engine, cid) and action not in {"home", "samples", "cancel", "sample_delete"}:
+    if not pilot_moderation(engine, cid) and action not in {"home", "samples", "cancel", "sample_delete", "tier_receipts"}:
         await q.answer("此群未开放该功能。请在试点面板启用。", show_alert=True)
         return
     await q.answer()
+    if action == "tier_receipts":
+        text, keyboard = _tier_receipts(engine, cid)
+        try:
+            await q.edit_message_text(text, reply_markup=keyboard)
+        except TelegramError:
+            pass
+        return
     note = ""
     if action in {"raid", "escalation", "high_risk_direct", "ocr", "qr", "image_sim", "document_scan"}:
         new = 1 - store.settings(cid)[action]

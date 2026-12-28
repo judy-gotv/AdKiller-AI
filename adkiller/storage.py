@@ -210,6 +210,7 @@ class Storage:
                 chat_id INTEGER NOT NULL,
                 ai_checks INTEGER NOT NULL DEFAULT 0,
                 ai_errors INTEGER NOT NULL DEFAULT 0,
+                cache_review_budget_skips INTEGER NOT NULL DEFAULT 0,
                 vision_checks INTEGER NOT NULL DEFAULT 0,
                 bans INTEGER NOT NULL DEFAULT 0,
                 mutes INTEGER NOT NULL DEFAULT 0,
@@ -277,6 +278,7 @@ class Storage:
         }
         dm_additions = {
             "ai_errors": "INTEGER NOT NULL DEFAULT 0",
+            "cache_review_budget_skips": "INTEGER NOT NULL DEFAULT 0",
             "mutes": "INTEGER NOT NULL DEFAULT 0",
             "cas_bans": "INTEGER NOT NULL DEFAULT 0",
             "cas_successes": "INTEGER NOT NULL DEFAULT 0",
@@ -918,6 +920,7 @@ class Storage:
         allowed = {
             "ai_checks",
             "ai_errors",
+            "cache_review_budget_skips",
             "vision_checks",
             "bans",
             "mutes",
@@ -964,6 +967,7 @@ class Storage:
         cols = (
             "ai_checks",
             "ai_errors",
+            "cache_review_budget_skips",
             "vision_checks",
             "bans",
             "mutes",
@@ -994,6 +998,7 @@ class Storage:
         cols = (
             "ai_checks",
             "ai_errors",
+            "cache_review_budget_skips",
             "vision_checks",
             "bans",
             "mutes",
