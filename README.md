@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.7</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.8</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -11,7 +11,25 @@
 
 ---
 
-## v0.2.7 更新一览：统一识图、审核生命周期与安全迁移
+## v0.2.8 更新一览：九项审核、权限与运营扩展
+
+| 功能 | 入口与实际行为 |
+| --- | --- |
+| **33 · AI 可选缓存复核保护** | 已有效且原始高风险裁决，额外共享缓存复核仅因群预算不足而被拒绝时，跳过写缓存、仍按本群原策略处置。初次审核异常、矛盾、否定裁决、策略或授权变化仍安全停止。群内 `/config → AI 安全与预算` 显示额外复核跳过数量。 |
+| **34 · 阶梯处罚执行回执** | `/config → 审核与风控 → 私聊：阶梯处置回执`。分别记录提醒、源消息删除、禁言、封禁确认/失败/未知；仅完整确认成功计入下一阶，旧版未核实保持历史但不计入升级。并发、重启不重复处罚。 |
+| **35 · 漏杀原因查询** | `/config → 漏杀原因查询` 按群开启；回复群消息发送 `/whyspam`，授权管理员本人私聊查看最近记录：豁免/首条、原始 AI 标签和评分、实际请求路线与识图状态、阈值、处置及实际确认结果。不保存额外正文，默认关闭，只能查询开启后实际观测的消息。 |
+| **45 · 图片相似度复核** | `/config → 审核与风控` 开启；管理员回复经人工确认的本群单张原始广告图发送 `/adimage`，保存有期限的本地特征。同群近似图片生成复核候选，不凭相似度处罚。 |
+| **47 · PDF/TXT 文档辅助扫描** | `/config → 审核与风控` 开启；本地有限文本及 PDF 前三页二维码检查，独立人工复核证据，不执行文件、不访问链接、不向 AI 发送文档提取内容。Docker 新增 Poppler 工具与资源限制组件。 |
+| **48 · 冒充管理员预警** | `/config → 冒充管理员预警` 私聊绑定合格管理员本人。核验真实 Telegram ID，检测当前成员名称/用户名的同形相似，分群去重限频，仅预警不处罚。 |
+| **51 · 管理员模块分工** | 群主或当前具备权限的机器人主人在管理面板开启分工，分别给现任管理员配置审核、申诉、商城、免费抽奖、群运营模块。仍需原有 Telegram 权限和功能准入，不能绕过群管理员或机器人权限、不能代替全局主人。 |
+| **52 · 功能异常告警中心** | 群 `/config → 模板、自检与试点 → 功能异常告警中心`；主人私聊 `/start → 全局异常告警中心`。真实 AI、数据库、备份、公告、活动通知、抽奖发放故障入库；分类筛选、确认已读、实际恢复、可选限频私聊。 |
+| **65 · 活动到场签到核销** | `/config → 群运营 → 活动日历` 按活动设置窗口和核销。成员 `/community → 活动签到` 私聊领取一次性码，管理员现场核实本人后私聊核销；原子去重、过期/撤销、私有签到记录。不涉及支付、奖品、积分或重复开奖。 |
+
+新检查与运营扩展默认关闭或需单独配置；原有群处罚、阈值和试运行设置保留。自动审核的新执行回执属于安全修复。图片相似、文档辅助证据、管理员名称相似只供人工复核，不独立授权处罚。旧消息未被机器人接收的情况没有可靠历史可查。更新前先停止旧实例，完整备份 `.env` 与 `data/`。
+
+[阶梯处置与 AI 缓存复核](docs/penalty-execution-safety.md) · [图片/文档使用说明](docs/media-evidence-v028.md) · [冒充管理员预警](docs/admin-impersonation.md) · [异常中心](docs/ops-alerts.md) · [活动核销](docs/event-attendance.md)
+
+## v0.2.7 更新回顾：统一识图、审核生命周期与安全迁移
 
 | 功能 | 入口与行为 |
 | --- | --- |
@@ -125,11 +143,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.7`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.8`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.7 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.7/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.8 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.8/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest
