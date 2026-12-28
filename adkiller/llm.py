@@ -7,7 +7,9 @@ import base64
 import io
 import json
 import logging
+import sqlite3
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -16,6 +18,7 @@ from openai import AsyncOpenAI
 from PIL import Image
 
 from .prompts import SYSTEM_PROMPT
+from .ai_usage import AIBudgetExceeded
 
 logger = logging.getLogger("adkiller.llm")
 
@@ -64,6 +67,15 @@ def _extract_usage(resp: Any) -> tuple[int, int, int]:
     return prompt_tokens, completion_tokens, cached_tokens
 
 
+class AIContradiction(ValueError):
+    """Model's declared label and score conflict; never punish from this response."""
+
+
+def verdict_conflicts(verdict: SpamVerdict) -> bool:
+    # The system prompt defines scores >=65 as state=1, 0..64 as state=0.
+    return verdict.is_spam != (verdict.score >= 65)
+
+
 def parse_verdict_json(raw_text: str) -> tuple[bool, int, str]:
     """Strict JSON parser: raises ValueError on empty or malformed output so caller falls back cleanly."""
     text = (raw_text or "").strip()
@@ -86,13 +98,28 @@ def parse_verdict_json(raw_text: str) -> tuple[bool, int, str]:
     if "state" not in data and "is_spam" not in data and "spam_score" not in data:
         raise ValueError("模型返回的 JSON 缺少必需裁决字段")
 
-    state = data.get("state", 0)
-    is_spam = bool(state == 1 or state is True or data.get("is_spam") is True)
+    labels = []
+    for field in ("state", "is_spam"):
+        if field not in data:
+            continue
+        val = data[field]
+        if field == "state" and type(val) in (int, bool) and val in (0, 1):
+            labels.append(bool(val))
+        elif field == "is_spam" and type(val) is bool:
+            labels.append(val)
+        else:
+            raise ValueError("模型返回无效裁决标签")
+    if labels and any(label != labels[0] for label in labels):
+        raise AIContradiction("模型裁决标签互相矛盾")
     try:
-        score = int(round(float(data.get("spam_score", 100 if is_spam else 0))))
-    except (TypeError, ValueError) as exc:
+        score = int(round(float(data.get("spam_score", 100 if labels and labels[0] else 0))))
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("模型返回无效 spam_score") from exc
     score = max(0, min(100, score))
+    # Legacy score-only providers remain compatible; infer the missing label.
+    is_spam = labels[0] if labels else score >= 65
+    if labels and "spam_score" in data and is_spam != (score >= 65):
+        raise AIContradiction("模型标签与风险评分矛盾")
     reason = str(data.get("spam_reason") or data.get("reason") or "AI 判定为广告").strip()[:120]
     return is_spam, score, reason
 
@@ -242,6 +269,13 @@ class UniversalAIClient:
         self.vision_supported: bool = False
         self.vision_note: str = ""
         self.config_warning: str = ""
+        self.usage_store = None
+        self.backup = None
+        self.backup_enabled = False
+        self._primary_until = 0.0
+        self._primary_probe_busy = False
+        self._backup_until = 0.0
+        self.last_route = "primary"
         self.apply_sync(api_key=api_key, base_url=base_url, model=model)
 
     def apply_sync(
@@ -264,6 +298,8 @@ class UniversalAIClient:
             self.model = model.strip()
 
         old_client = self.client
+        self._primary_until = 0.0
+        self._primary_probe_busy = False
         self.config_warning = ""
         valid_url = validate_ai_base_url(self.base_url)
 
@@ -309,7 +345,37 @@ class UniversalAIClient:
             except Exception:
                 pass
 
+    async def set_backup(self, client, enabled=False):
+        old = self.backup
+        self.backup = client
+        self.backup_enabled = bool(enabled and client and client.is_configured)
+        self._primary_until = self._backup_until = 0.0
+        self._primary_probe_busy = False
+        self.last_route = "primary"
+        if old and old is not client:
+            await old.close()
+
+    @property
+    def active_vision_supported(self):
+        return bool(self.vision_supported or (
+            self.backup_enabled and self.backup and self.backup.vision_supported
+            and self._primary_until > time.monotonic()))
+
+    def backup_status(self):
+        if not self.backup_enabled or not self.backup or not self.backup.is_configured:
+            return "关闭"
+        if not self.is_configured:
+            return "暂停（主模型未配置）"
+        if self._backup_until > time.monotonic():
+            return "备用暂不可用（冷却中）"
+        if self._primary_until > time.monotonic():
+            return "备用接管中"
+        return "主模型优先（备用待命）"
+
     async def close(self) -> None:
+        if self.backup:
+            await self.backup.close()
+            self.backup = None
         old_client = self.client
         self.client = None
         if old_client is not None and hasattr(old_client, "close"):
@@ -318,7 +384,24 @@ class UniversalAIClient:
             except Exception:
                 pass
 
-    async def probe_capabilities(self) -> ProbeReport:
+    async def _request(self, client, model, messages, chat_id):
+        try:
+            reservation = self.usage_store.reserve(chat_id,messages) if (
+                self.usage_store and chat_id is not None) else None
+        except sqlite3.Error as exc:
+            raise AIBudgetExceeded("无法核实本群额度") from exc
+        resp = await client.chat.completions.create(model=model,messages=messages,timeout=self.timeout)
+        usage = _extract_usage(resp)
+        if reservation:
+            try:
+                self.usage_store.settle(reservation,max(0,usage[0])+max(0,usage[1]))
+            except sqlite3.Error:
+                # Reservation was already durably counted. Do not make another billable
+                # request merely because settlement failed; retain the estimated charge.
+                logger.warning("AI 用量结算保存失败，保留该尝试的预留额度")
+        return resp,usage
+
+    async def probe_capabilities(self, *, chat_id: int | None = None) -> ProbeReport:
         """Auto-probe text connectivity & multimodal vision support at startup or on demand."""
         client = self.client
         model = self.model
@@ -344,11 +427,8 @@ class UniversalAIClient:
         text_ok = False
         text_detail = ""
         try:
-            resp = await client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": 'Return only JSON: {"state":0,"spam_score":10}'}],
-                timeout=self.timeout,
-            )
+            resp, _ = await self._request(client, model,
+                [{"role":"user","content":'Return only JSON: {"state":0,"spam_score":10}'}],chat_id)
             content = (resp.choices[0].message.content or "").strip() if resp.choices else ""
             if parse_verdict_json(content)[:2] != (False, 10):
                 raise ValueError("模型未按要求返回测试结果")
@@ -357,6 +437,9 @@ class UniversalAIClient:
                 raise ValueError("模型未按要求返回测试结果")
             text_ok = True
             text_detail = "连接正常，审核 JSON 解析通过"
+        except AIBudgetExceeded:
+            return ProbeReport(False, False, "本群 AI 预算不足，跳过自检（全局状态不变）",
+                               "本群 AI 预算不足，跳过自检")
         except Exception as exc:
             text_ok = False
             text_detail = f"文本模型测试失败: {format_safe_llm_error(exc)}"
@@ -368,9 +451,7 @@ class UniversalAIClient:
         else:
             probe_img = _make_probe_jpeg_data_url()
             try:
-                resp = await client.chat.completions.create(
-                    model=model,
-                    messages=[
+                resp, _ = await self._request(client, model, [
                         {
                             "role": "user",
                             "content": [
@@ -378,14 +459,14 @@ class UniversalAIClient:
                                 {"type": "image_url", "image_url": {"url": probe_img}},
                             ],
                         }
-                    ],
-                    timeout=self.timeout,
-                )
+                    ], chat_id)
                 color = (resp.choices[0].message.content or "").strip() if resp.choices else ""
                 if color.casefold().strip(" .!。") not in {"orange", "橙色", "橘色"}:
                     raise ValueError("图片颜色校验未通过")
                 vision_ok = True
                 vision_detail = f"模型 {model} 支持多模态识图，图片/贴纸/二维码广告检测已自动开启"
+            except AIBudgetExceeded:
+                return ProbeReport(True, False, text_detail, "本群 AI 预算不足，跳过识图探测（全局状态不变）")
             except Exception as exc:
                 vision_ok = False
                 err_short = format_safe_llm_error(exc)
@@ -407,88 +488,140 @@ class UniversalAIClient:
         )
 
     async def classify(
-        self,
-        *,
-        summary_text: str,
-        group_topic: str = "",
-        image_data_url: Optional[str] = None,
-        allow_vision: bool = True,
+        self, *, summary_text: str, group_topic: str = "",
+        image_data_url: Optional[str] = None, allow_vision: bool = True,
+        chat_id: int | None = None,
     ) -> SpamVerdict:
-        # Keep system prompt 100% static to maximize Prefix KV Cache hit rate across all groups.
         full_user_text = summary_text
         if group_topic.strip():
             full_user_text = f"【本群主题】: {group_topic.strip()}\n{summary_text}"
 
-        use_vision = bool(image_data_url and allow_vision and self.vision_supported)
-
-        if use_vision:
-            user_content: Any = [
-                {"type": "text", "text": full_user_text},
-                {"type": "image_url", "image_url": {"url": image_data_url}},
-            ]
-        else:
-            user_content = full_user_text
-
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ]
-
+        # All attempts from both providers share a single concurrency gate.
         async with self.sem:
+            primary = self.client
+            backup = self.backup if self.backup_enabled and self.is_configured else None
+            if primary is None:
+                raise RuntimeError("AI 客户端当前未配置")
+            now = time.monotonic()
+            primary_probe = bool(backup and self._primary_until and now >= self._primary_until
+                                 and not self._primary_probe_busy)
+            use_primary = not backup or (
+                now >= self._primary_until and not self._primary_probe_busy)
+            if primary_probe:
+                self._primary_probe_busy = True
+            # Primary recovery uses one actual request, not separate billable probes.
             try:
-                decision, usage_tuple = await self._call_with_retry(messages)
-            except Exception as exc:
-                if use_vision and getattr(exc, "status_code", None) not in {401, 402, 403, 429}:
-                    logger.warning(
-                        "多模态识图调用失败（%s），自动降级为纯文本审核本次消息",
-                        format_safe_llm_error(exc),
-                    )
-                    use_vision = False
-                    fallback_messages = [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": full_user_text},
-                    ]
-                    decision, usage_tuple = await self._call_with_retry(fallback_messages, retries=0)
-                else:
+                if use_primary:
+                    try:
+                        result = await self._classify_backend(
+                            self, full_user_text, image_data_url, allow_vision, chat_id,
+                            retries=0 if backup else 1)
+                        if self.client is primary:
+                            self._primary_until = 0.0
+                            self.last_route = "primary"
+                        return result
+                    except (AIContradiction, AIBudgetExceeded):
+                        # Contradictions must go to human review, never switch models or carrier.
+                        raise
+                    except Exception as exc:
+                        if not backup or not self.backup_enabled or self.backup is not backup or self.client is not primary:
+                            raise
+                        self._primary_until = time.monotonic() + self._cooldown(exc)
+                        logger.warning("主模型暂不可用（%s），按主人授权切换备用模型", format_safe_llm_error(exc))
+                if not backup or self.backup is not backup or not self.backup_enabled or self.client is not primary:
+                    raise RuntimeError("模型设置已变更")
+                if self._backup_until > time.monotonic():
+                    raise RuntimeError("备用模型暂不可用（冷却中）")
+                try:
+                    result = await self._classify_backend(
+                        backup, full_user_text, image_data_url, allow_vision, chat_id, retries=0)
+                    self.last_route = "backup"
+                    return result
+                except (AIContradiction, AIBudgetExceeded):
                     raise
+                except Exception as exc:
+                    self._backup_until = time.monotonic() + self._cooldown(exc)
+                    raise
+            finally:
+                if primary_probe:
+                    self._primary_probe_busy = False
 
-        is_spam, score, reason = decision
-        p_tok, c_tok, hit_tok = usage_tuple
-        return SpamVerdict(
-            is_spam=is_spam,
-            score=score,
-            reason=reason,
-            used_vision=use_vision,
-            prompt_tokens=p_tok,
-            completion_tokens=c_tok,
-            cached_tokens=hit_tok,
-        )
+    @staticmethod
+    def _cooldown(exc):
+        # Auth/balance/rate-limit failures should not be hammered on every message.
+        code = getattr(exc, "status_code", None)
+        return 300 if isinstance(code, int) and 400 <= code < 500 else 60
+
+    async def _classify_backend(self, backend, full_user_text, image_data_url, allow_vision,
+                                chat_id, *, retries):
+        use_vision = bool(image_data_url and allow_vision and backend.vision_supported)
+        def payload(vision):
+            user = ([{"type": "text", "text": full_user_text},
+                     {"type":"image_url", "image_url":{"url":image_data_url}}]
+                    if vision else full_user_text)
+            return [{"role":"system", "content":SYSTEM_PROMPT}, {"role":"user", "content":user}]
+
+        try:
+            decision, usage = await self._call_with_retry(payload(use_vision), retries=retries,
+                                                          backend=backend, chat_id=chat_id)
+        except (AIContradiction, AIBudgetExceeded):
+            raise
+        except Exception as exc:
+            code = getattr(exc, "status_code", None)
+            if not use_vision or code in {401,402,403,429}:
+                raise
+            # With explicit standby enabled, a primary transport/outage error
+            # routes to standby rather than charging additional primary text retries.
+            if self.backup_enabled and self.backup and code not in {400,415,422}:
+                raise
+            logger.warning("多模态识图调用失败（%s），自动降级为纯文本审核本次消息",
+                           format_safe_llm_error(exc))
+            use_vision = False
+            decision, usage = await self._call_with_retry(payload(False), retries=0,
+                                                          backend=backend, chat_id=chat_id)
+        label, score, reason = decision
+        p_tok, c_tok, hit_tok = usage
+        return SpamVerdict(label, score, reason, use_vision, p_tok, c_tok, hit_tok)
 
     async def _call_with_retry(
-        self, messages: list[dict[str, Any]], retries: int = 1
+        self, messages: list[dict[str, Any]], retries: int = 1, *, backend=None,
+        chat_id: int | None = None,
     ) -> tuple[tuple[bool, int, str], tuple[int, int, int]]:
-        client = self.client
-        model = self.model
+        backend = backend or self
+        client = backend.client
+        model = backend.model
         if client is None or not model:
             raise RuntimeError("AI 客户端当前未配置")
-        last_err: Optional[Exception] = None
-        for attempt in range(retries + 1):
+        saw_conflict = False
+        attempt = 0
+        # A single contradictory verdict gets one identical retry even during a recovery
+        # probe or on standby. If it remains contradictory/unavailable, fail closed.
+        while True:
             try:
-                resp = await client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    timeout=self.timeout,
-                )
+                if backend.client is not client or (
+                    backend is not self and (self.backup is not backend or not self.backup_enabled)
+                ):
+                    raise RuntimeError("AI 设置已变更")
+                resp,usage = await self._request(client,model,messages,chat_id)
+                if backend.client is not client or (
+                    backend is not self and (self.backup is not backend or not self.backup_enabled)
+                ):
+                    raise RuntimeError("AI 设置已变更")
                 content = (resp.choices[0].message.content or "") if resp.choices else ""
-                # Parse inside the retry boundary so an empty/malformed reply retries
-                # the same immutable input, never a subsequent message from the user.
-                return parse_verdict_json(content), _extract_usage(resp)
+                return parse_verdict_json(content), usage
+            except AIContradiction as exc:
+                if saw_conflict:
+                    raise
+                saw_conflict = True
             except Exception as exc:
+                if saw_conflict:
+                    raise AIContradiction("矛盾裁决复核未通过") from exc
+                if isinstance(exc, AIBudgetExceeded):
+                    raise
                 status = getattr(exc, "status_code", None)
                 if isinstance(status, int) and 400 <= status < 500:
                     raise
-                last_err = exc
-                if attempt < retries:
-                    await asyncio.sleep(0.5 * (attempt + 1))
-        assert last_err is not None
-        raise last_err
+                if attempt >= retries:
+                    raise
+            attempt += 1
+            await asyncio.sleep(0.5 * attempt)

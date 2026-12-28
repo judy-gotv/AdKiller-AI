@@ -942,6 +942,8 @@ class Storage:
         "gray_zone",
         "gray_basic",
         "ai_suspect",
+        "ai_conflict",
+        "ai_budget",
         "anti_flood_review",
         "anti_flood_repeat",
         "channel_review",

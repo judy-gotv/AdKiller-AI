@@ -588,7 +588,7 @@ async def run_samples(engine, bot, cid: int, admin) -> str:
                     try:
                         verdict = await engine.llm.classify(
                             summary_text=xr.format_content_only_for_ai(vision_attached=False),
-                            group_topic=gs.group_topic, image_data_url=None, allow_vision=False,
+                            group_topic=gs.group_topic, image_data_url=None, allow_vision=False, chat_id=cid,
                         )
                         score = verdict.score
                     except Exception:

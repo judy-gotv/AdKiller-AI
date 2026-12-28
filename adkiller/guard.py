@@ -25,12 +25,16 @@ from .cas import CASChecker
 from .config import AppConfig
 from .llm import (
     UniversalAIClient,
+    AIContradiction,
+    AIBudgetExceeded,
+    verdict_conflicts,
     format_safe_llm_error,
     url_origin,
     validate_ai_base_url,
     validate_api_key,
     validate_model_name,
 )
+from .ai_usage import AIUsageStore
 from .moderation_v22 import ModerationV22, extract_image_signals, media_support, pilot_moderation
 from .order import MessageOrder
 from .rules import evaluate_basic_rules
@@ -440,6 +444,8 @@ class GuardEngine:
         self.cfg = cfg
         self.storage = storage
         self.llm = llm
+        self.ai_usage = AIUsageStore(storage.conn)
+        self.llm.usage_store = self.ai_usage
         self.cas = CASChecker(api_key=getattr(cfg, "cas_api_key", ""))
         self.captcha = SimpleCaptchaManager(storage=storage, timeout_seconds=90)
         self.mod_v22 = ModerationV22(storage.conn)
@@ -480,10 +486,12 @@ class GuardEngine:
         # Active auto-delete timer tasks (strong refs; cancelled cleanly on shutdown while DB rows persist)
         self._delete_tasks: set[asyncio.Task[Any]] = set()
         self._ai_config_lock = asyncio.Lock()
+        self._backup_consents = {}
         self.ai_config_warning: str = ""
 
         # Load Owner-saved in-bot AI config override (unless server .env AI settings changed more recently)
         self._load_persisted_ai_config()
+        self._load_backup_config()
 
         # Bounded in-memory caches & per-member indices (all TTL-pruned & capacity-capped)
         self.admin_cache: dict[int, tuple[float, dict[int, AdminRights]]] = {}
@@ -615,6 +623,87 @@ class GuardEngine:
             model=model if model is not None else self.cfg.ai_model,
         )
 
+    def backup_config(self):
+        """Metadata keys intentionally remain private, and redacted by ops_backup."""
+        return {field: self.storage.get_meta("ai_backup_" + field) or ""
+                for field in ("base_url", "model", "api_key", "key_origin", "enabled", "vision")}
+
+    def _make_backup_client(self, values):
+        if not (validate_ai_base_url(values["base_url"]) and validate_model_name(values["model"])
+                and validate_api_key(values["api_key"])
+                and self._format_origin(values["base_url"]) == values["key_origin"]):
+            return None
+        client = UniversalAIClient(values["api_key"], values["base_url"], values["model"],
+                                   timeout=self.cfg.ai_timeout_seconds, concurrency=1)
+        client.vision_supported = values["vision"] == "1"
+        return client
+
+    def _load_backup_config(self):
+        if not isinstance(self.llm, UniversalAIClient):
+            return
+        values = self.backup_config()
+        self.llm.backup = self._make_backup_client(values)
+        self.llm.backup_enabled = bool(self.llm.backup and values["enabled"] == "1")
+
+    def begin_backup_consent(self, uid):
+        nonce=secrets.token_hex(8)
+        # Store config snapshot in memory only, never expose key or its hash on cards.
+        vals=self.backup_config()
+        self._backup_consents={key: item for key,item in self._backup_consents.items() if item[2]>time.monotonic()}
+        self._backup_consents[uid]=(nonce, vals, time.monotonic()+300)
+        return nonce
+
+    async def confirm_backup_consent(self, uid, nonce):
+        offer=self._backup_consents.pop(uid,None)
+        if not offer or not secrets.compare_digest(offer[0],nonce) or offer[2] < time.monotonic():
+            raise ValueError("授权确认已失效，请重新预览")
+        await self.update_backup_config(field="enabled",value="1",expected=offer[1])
+
+    async def update_backup_config(self, *, field, value, expected=None):
+        """Edits disable failover until owner explicitly confirms the new settings."""
+        async with self._ai_config_lock:
+            vals = self.backup_config()
+            if expected is not None and vals != expected:
+                raise ValueError("备用设置已变化，请重新预览授权")
+            self._backup_consents.clear()
+            if field == "base_url":
+                if not validate_ai_base_url(value):
+                    raise ValueError("无效的接口地址")
+                if url_origin(vals["base_url"]) != url_origin(value):
+                    vals["api_key"] = vals["key_origin"] = ""
+            elif field == "model":
+                if not validate_model_name(value):
+                    raise ValueError("无效模型名称")
+            elif field == "api_key":
+                if value and not (validate_ai_base_url(vals["base_url"]) and validate_api_key(value)):
+                    raise ValueError("请先设置有效接口地址，再填写密钥")
+                vals["key_origin"] = self._format_origin(vals["base_url"]) if value else ""
+            elif field == "enabled":
+                if value == "1" and not (
+                    self.llm.is_configured and validate_ai_base_url(vals["base_url"])
+                    and validate_model_name(vals["model"]) and validate_api_key(vals["api_key"])
+                    and vals["key_origin"] == self._format_origin(vals["base_url"])
+                ):
+                    raise ValueError("请先完整配置主、备用接口与密钥")
+            else:
+                raise ValueError("未知设置")
+            vals[field] = value
+            if field != "enabled":
+                vals["enabled"] = vals["vision"] = "0"
+            backup = self._make_backup_client(vals)
+            self.storage.set_meta_many({"ai_backup_"+k: v for k,v in vals.items()})
+            await self.llm.set_backup(backup, vals["enabled"] == "1")
+            self.mod_v22.clear_ai_backoff()
+
+    async def probe_backup(self):
+        async with self._ai_config_lock:
+            backup = self.llm.backup
+            if not backup or not backup.is_configured:
+                raise ValueError("备用接口尚未完整配置")
+            result = await backup.probe_capabilities()
+            self.storage.set_meta("ai_backup_vision", "1" if result.vision_supported else "0")
+            return result
+
     async def update_ai_config(
         self,
         *,
@@ -685,6 +774,10 @@ class GuardEngine:
                 base_url=next_base_url,
                 model=next_model,
             )
+            if not next_api_key:
+                self._backup_consents.clear()
+                self.storage.set_meta("ai_backup_enabled", "0")
+                self.llm.backup_enabled = False
             self.ai_config_warning = ""
             self.mod_v22.clear_ai_backoff()
             return key_cleared
@@ -693,6 +786,8 @@ class GuardEngine:
         """Atomically clear in-bot AI override and restore server .env AI settings live."""
         async with self._ai_config_lock:
             self.storage.delete_meta_many(list(self._AI_META_KEYS))
+            self.storage.set_meta("ai_backup_enabled", "0")
+            self.llm.backup_enabled = False
             self.ai_config_warning = ""
             await self.llm.reconfigure(
                 api_key=self.cfg.ai_api_key,
@@ -1990,6 +2085,32 @@ class GuardEngine:
             except TelegramError:
                 logger.warning("审核告警私信未送达")
 
+    async def _defer_ai_policy(self, context, msg, gs, xray, actor_id, profile, *, exc,
+                                reserved_first, reserved_layered, is_channel_speaker):
+        cid = gs.chat_id
+        # Neither budget exhaustion nor contradictory model output may fall
+        # through to automatic keyword penalties or credit as a clean review.
+        self.mod_v22.release_probe()
+        kind = "ai_conflict" if isinstance(exc, AIContradiction) else "ai_budget"
+        reason = ("AI 裁决矛盾，复核未通过，暂停自动处罚" if kind == "ai_conflict"
+                  else "本群今日 AI 请求／Token 预算不足，暂停语义处罚")
+        if kind == "ai_conflict":
+            self.storage.inc_metric(cid, "ai_errors")
+        if reserved_first:
+            self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True)
+        if reserved_layered:
+            with self.storage.conn:
+                self.storage.conn.execute(
+                    "DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?",
+                    (cid,actor_id,msg.message_id))
+        self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
+            actor_id if is_channel_speaker else None, str(profile.get("full_name") or actor_id),
+            kind, 0, reason, xray.build_preview(), True)
+        if not gs.dry_run:
+            self.ai_usage.record_review(cid,msg.message_id,reason)
+            self._queue_review(msg, kind, reason)
+        await self._review_alert(context.bot, msg, kind, reason)
+
     async def _defer_identity(
         self, bot: Any, msg: Message, gs: GroupSettings, is_edited: bool, kind: str
     ) -> None:
@@ -2389,7 +2510,7 @@ class GuardEngine:
 
         # ---- Layer 2: Per-chat whole-message fingerprint & Swarm tracking ----
         profile = await self.get_profile(context.bot, user) if user and not is_channel_speaker else {}
-        want_vision = gs.vision_enabled and self.llm.vision_supported
+        want_vision = gs.vision_enabled and getattr(self.llm, "active_vision_supported", self.llm.vision_supported)
         image_data_url = await extract_image_data_url(context.bot, msg) if want_vision or scan_image else None
         signals = None
         if scan_image and image_data_url:
@@ -2470,6 +2591,7 @@ class GuardEngine:
         used_vision = False
         used_basic_rules = False
         ai_failed = False
+        ai_confirmed = False
 
         if self.llm.is_configured:
             summary = xray.format_for_ai(
@@ -2502,8 +2624,10 @@ class GuardEngine:
                     summary_text=summary,
                     group_topic=gs.group_topic,
                     image_data_url=image_data_url,
-                    allow_vision=gs.vision_enabled,
+                    allow_vision=gs.vision_enabled, chat_id=cid,
                 )
+                if verdict_conflicts(verdict):
+                    raise AIContradiction("模型标签与风险评分矛盾")
                 if verdict.prompt_tokens or verdict.completion_tokens:
                     self.storage.record_token_usage(
                         msg.chat.id,
@@ -2511,11 +2635,17 @@ class GuardEngine:
                         verdict.completion_tokens,
                         verdict.cached_tokens,
                     )
+                ai_confirmed = verdict.is_spam
                 raw_content_score = verdict.score
                 verdict_reason = verdict.reason
                 used_vision = verdict.used_vision
                 if mod and self.mod_v22.ai_available(cid).changed:
                     await self._mod_notice(context.bot, gs, "AI 审核已恢复，已从基础规则降级模式自动切回。")
+            except (AIContradiction, AIBudgetExceeded) as exc:
+                await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
+                    reserved_first=reserved_first,reserved_layered=reserved_layered,
+                    is_channel_speaker=is_channel_speaker)
+                return
             except asyncio.CancelledError:
                 if attempted_ai:
                     self.mod_v22.release_probe()
@@ -2605,12 +2735,16 @@ class GuardEngine:
                     else f"（空白号画像加权+{profile_boost}）"
                 )
 
+        # A valid negative AI verdict may receive profile/duplicate attention for
+        # human review only. It must never authorize punishment or seed the cache.
+        can_enforce = used_basic_rules or ai_confirmed
+
         # Repeat-send escalation for borderline messages (50 <= score < spam_score)
         repeat_extra_ids: list[int] = []
         repeat_note = ""
         if not gs.dry_run and not image_evidence and 50 <= effective_score < gs.spam_score and txt_repeat_fp:
             suspect_key = hashlib.sha256(
-                f"{msg.chat.id}:{actor_id}:{txt_repeat_fp}".encode("utf-8")
+                f"{msg.chat.id}:{actor_id}:{txt_repeat_fp}{'' if can_enforce else ':negative_review_only'}".encode("utf-8")
             ).hexdigest()[:32]
             eff, hits, tracked_ids = self.storage.record_repeat_suspect(
                 suspect_key, msg.chat.id, actor_id, effective_score, msg.message_id
@@ -2630,7 +2764,7 @@ class GuardEngine:
             return
 
         # ---- Graduated Enforcement (strictly per-person judgment!) ----
-        if effective_score >= gs.spam_score:
+        if can_enforce and effective_score >= gs.spam_score:
             # Shared same-group spam_cache ONLY accepts strictly pure standalone content verdicts
             # (never contaminated by another member's profile/bio/fragments/chat context!).
             if not gs.dry_run and msg_fp and allow_cache:
@@ -2657,7 +2791,7 @@ class GuardEngine:
                             summary_text=pure_summary,
                             group_topic=gs.group_topic,
                             image_data_url=image_data_url,
-                            allow_vision=gs.vision_enabled,
+                            allow_vision=gs.vision_enabled, chat_id=cid,
                         )
                         if pure_verdict.prompt_tokens or pure_verdict.completion_tokens:
                             self.storage.record_token_usage(
@@ -2666,10 +2800,17 @@ class GuardEngine:
                                 pure_verdict.completion_tokens,
                                 pure_verdict.cached_tokens,
                             )
-                        if pure_verdict.score >= gs.spam_score:
+                        if verdict_conflicts(pure_verdict):
+                            raise AIContradiction("纯内容裁决矛盾")
+                        if pure_verdict.is_spam and pure_verdict.score >= gs.spam_score:
                             self.spam_cache.remember(
                                 msg_fp, pure_verdict.score, pure_verdict.reason
                             )
+                    except (AIContradiction, AIBudgetExceeded) as exc:
+                        await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
+                            reserved_first=reserved_first,reserved_layered=reserved_layered,
+                            is_channel_speaker=is_channel_speaker)
+                        return
                     except Exception as exc:
                         logger.debug(
                             "纯内容独立复核跳过（不写入共享缓存）: %s",
@@ -2712,7 +2853,7 @@ class GuardEngine:
             return
 
         gray_floor = max(60, gs.spam_score - 15)
-        if gs.gray_zone_mute and effective_score >= gray_floor:
+        if can_enforce and gs.gray_zone_mute and effective_score >= gray_floor:
             await self.enforce_action(
                 context.bot,
                 msg,
@@ -2726,6 +2867,15 @@ class GuardEngine:
             )
             return
 
+        # A non-spam label remains non-punitive even if group settings or boosts
+        # would otherwise select a penalty. The review workbench may inspect it.
+        negative_review = not can_enforce and (
+            effective_score >= gs.spam_score or (gs.gray_zone_mute and effective_score >= gray_floor)
+        )
+        if negative_review and not gs.dry_run:
+            note = "AI 判为正常／轻疑似，风险加权较高，仅人工检查"
+            self.ai_usage.record_review(cid,msg.message_id,note)
+            self._queue_review(msg, "ai_negative_review", note)
         # Record AI suspicions for admin review without taking action.
         if self.llm.is_configured and not used_basic_rules and effective_score >= 40:
             suspect_name = (
@@ -2740,14 +2890,14 @@ class GuardEngine:
                 display_name=str(suspect_name),
                 trigger_type="ai_suspect",
                 score=effective_score,
-                reason=f"{verdict_reason}{profile_note}{repeat_note}",
+                reason=f"{'AI 判为正常／轻疑似，仅记录；' if negative_review else ''}{verdict_reason}{profile_note}{repeat_note}",
                 preview=xray.build_preview(),
                 dry_run=True,
             )
 
         # Preserve clean counts only when the review did not fail.
         self.record_user_fragment(msg.chat.id, actor_id, msg.message_id, xray.normalized_text)
-        if user and not is_channel_speaker and not ai_failed and not gs.dry_run:
+        if user and not is_channel_speaker and not ai_failed and not gs.dry_run and not negative_review:
             self.storage.increment_clean_count(msg.chat.id, user.id)
         if effective_score < 40:
             await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)

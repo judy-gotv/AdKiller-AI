@@ -2417,7 +2417,7 @@ class TestSecurityReviewRegressions(unittest.TestCase):
             self.assertNotIn((5689, 5689), eng.pending_admin_input)
 
     def test_31_obfuscated_promo_nickname_cas_401_and_dm_forward_diagnostics(self) -> None:
-        """Verify obfuscated promo-bait nicknames + single-digit bait ban cleanly, CAS 401 circuit-breaks,
+        """Verify profiled single-digit bait is reviewed safely, genuine positive verdicts sanitize, CAS 401 circuit-breaks,
         extended media types avoid '(空消息)', and owner DM forwarded samples are diagnosed & archived."""
         from adkiller.llm import SpamVerdict
         from adkiller.panel import handle_private_owner_input
@@ -2456,7 +2456,7 @@ class TestSecurityReviewRegressions(unittest.TestCase):
         self.assertEqual(g_boost, 17)  # +8 gibberish +4 no_avatar +3 empty +2 no_username
         self.assertTrue(g_max)
 
-        # 2. Live pipeline test: '-点-简界*·看·橡·-木' sends '5' with spam_score=85 and hesitant AI=57 -> BANNED!
+        # 2. Pipeline: explicit negative AI verdict remains review-only, even if nickname boost crosses 85.
         with tempfile.TemporaryDirectory() as tmp:
             db = Storage(str(Path(tmp) / "t.db"))
             try:
@@ -2474,7 +2474,7 @@ class TestSecurityReviewRegressions(unittest.TestCase):
                 gs.announce_in_group = False
                 db.save_group(gs)
 
-                spam_user = SimpleNamespace(id=7525595504, full_name="-点-简界*·看·橡·-木", username=None, is_bot=False)
+                spam_user = SimpleNamespace(id=7525595504, full_name="-点-简界*·看·橡·-木", first_name="测试", username=None, is_bot=False)
                 bot = SimpleNamespace(
                     id=111,
                     get_chat_administrators=AsyncMock(return_value=[]),
@@ -2523,12 +2523,24 @@ class TestSecurityReviewRegressions(unittest.TestCase):
                 )
                 ctx = SimpleNamespace(bot=bot, application=SimpleNamespace(bot_data={"engine": eng}))
                 asyncio.run(eng.handle_message(SimpleNamespace(message=msg_bait, edited_message=None), ctx))
-                # 57 + 32 = 89 >= 85 -> permanently banned!
-                bot.ban_chat_member.assert_awaited_once_with(-1001, 7525595504, revoke_messages=True)
+                # 0.2.6: 57 + nickname boost may be high, but state=0 is not
+                # permission to punish. Retain the evidence for human review.
+                bot.ban_chat_member.assert_not_awaited()
+                bot.delete_message.assert_not_awaited()
+                self.assertEqual(eng.ai_usage.recent_reviews(-1001)[0]["mid"],99)
                 # Verify prompt sent to AI included de-obfuscated nickname + bait exposure warning
                 sent_summary = llm.classify.call_args.kwargs["summary_text"]
                 self.assertIn("点简界看橡木", sent_summary)
                 self.assertIn("蹭曝光", sent_summary)
+
+                # Explicit positive AI verdict still permits the configured profile risk
+                # adjustment and original automatic punishment for a different sender.
+                positive_user = SimpleNamespace(**{**vars(spam_user), "id":7525595505})
+                positive_msg = SimpleNamespace(**{**vars(msg_bait),"from_user":positive_user,"message_id":100})
+                llm.classify.return_value = SpamVerdict(True,70,"明确引流")
+                asyncio.run(eng.handle_message(SimpleNamespace(message=positive_msg,edited_message=None),ctx))
+                bot.ban_chat_member.assert_awaited_once_with(-1001,7525595505,revoke_messages=True)
+                llm.classify.return_value = SpamVerdict(False,57,"单字5，昵称疑似引流")
 
                 # 3. Extended media extraction prevents '(空消息)' on contact / voice / video_note / animated sticker
                 msg_contact = SimpleNamespace(

@@ -401,8 +401,66 @@ def build_ai_config_view(
         rows.append(
             [InlineKeyboardButton("↩️ 恢复服务器 .env 默认", callback_data="aiconf:reset_env")]
         )
+    rows.append([InlineKeyboardButton("🔁 主备模型设置 ▸", callback_data="aiconf:backup")])
     rows.append([InlineKeyboardButton("⬅️ 返回主菜单", callback_data="aiconf:back")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def build_backup_view(engine: GuardEngine, *, notice=""):
+    vals = engine.backup_config()
+    backup_status = engine.llm.backup_status()
+    lines = [
+        "🔁 AI 主备模型设置（仅主人私聊）",
+        f"状态：{backup_status}",
+        f"备用接口：{sanitize_url_for_display(vals['base_url'])}",
+        f"备用模型：{vals['model'] or '未填写'}",
+        f"备用密钥：{'已配置' if vals['api_key'] else '未填写'}",
+        f"识图：{'最近自检支持' if vals['vision']=='1' else '未验证／可能纯文本'}",
+        "",
+        "默认关闭。开启后，主模型故障时允许将待审核内容、必要图片发送至所配置的备用服务，可能产生额外 API 费用。修改任一字段会先关闭接管。",
+        "连续失败后冷却，恢复时使用一条真实审核探测主模型；矛盾裁决不切换模型。",
+    ]
+    if notice:
+        lines.extend(["", notice])
+    rows = [
+        [InlineKeyboardButton("填写备用地址", callback_data="aiconf:backup_url"),
+         InlineKeyboardButton("填写备用模型", callback_data="aiconf:backup_model")],
+        [InlineKeyboardButton("填写备用 Key", callback_data="aiconf:backup_key"),
+         InlineKeyboardButton("清除备用 Key", callback_data="aiconf:backup_clear")],
+        [InlineKeyboardButton("测试备用连通与识图", callback_data="aiconf:backup_test")],
+        [InlineKeyboardButton("关闭自动接管" if vals['enabled']=="1" else "授权开启自动接管",
+                              callback_data="aiconf:backup_off" if vals['enabled']=="1" else "aiconf:backup_confirm")],
+        [InlineKeyboardButton("返回 AI 配置", callback_data="aiconf:menu")],
+    ]
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def build_budget_view(engine: GuardEngine, gs: GroupSettings, *, notice=""):
+    cid = gs.chat_id
+    req_limit, tok_limit = engine.ai_usage.limits(cid)
+    req, charged, actual, unknown = engine.ai_usage.today(cid)
+    text = (
+        f"📊 本群 AI 安全与每日预算 · {gs.chat_title or cid}\n"
+        "• AI 标签/评分矛盾：同一输入自动复核一次；仍矛盾则不处罚、不入广告缓存，记录人工检查并提醒主人。\n"
+        "• 明确正常／轻疑似的裁决不因加权或阈值自动处罚。\n"
+        f"• 实际请求尝试（含失败、重试与备用）：{req} / {req_limit or '不限'}\n"
+        f"• Token 预算计入：{charged} / {tok_limit or '不限'}\n"
+        f"• 服务商已上报 Token：{actual}；未确认消耗的尝试：{unknown}\n"
+        "• 每日 UTC 00:00（北京时间 08:00）更新额度。0 = 不限制。\n"
+        "• 请求上限严格执行；Token 发送前按估算预留、响应后按实际结算，单次实际用量可能超估算；并非服务商账单上限。\n"
+        "• 额度不足暂停 AI 语义处罚并提醒主人，确定性本地硬防照常工作。仅主人可改额度。\n"
+        "• 私聊样本尚未归属群组、启动与主人主动全局自检，不计入单群额度。"
+    )
+    if notice:
+        text += "\n" + notice
+    rows = [
+        [InlineKeyboardButton("设置每日请求上限",callback_data=f"cfg:budget_req:{cid}")],
+        [InlineKeyboardButton("设置每日 Token 上限",callback_data=f"cfg:budget_tok:{cid}")],
+        [InlineKeyboardButton("查看近期人工检查记录（私聊）",callback_data=f"cfg:budget_reviews:{cid}")],
+        [InlineKeyboardButton("刷新",callback_data=f"cfg:budget_menu:{cid}"),
+         InlineKeyboardButton("返回",callback_data=f"cfg:open:{cid}")],
+    ]
+    return text, InlineKeyboardMarkup(rows)
 
 
 def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, InlineKeyboardMarkup]:
@@ -581,6 +639,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
                 ),
                 InlineKeyboardButton("🔄 重新探测多模态", callback_data=f"cfg:reprobe:{cid}"),
             ],
+            [InlineKeyboardButton("📊 AI 安全与预算 ▸",callback_data=f"cfg:budget_menu:{cid}")],
             [
                 InlineKeyboardButton(
                     f"📝 解封申诉：{'开' if settings.enabled(cid, 'appeal') else '关'} ▸",
@@ -983,7 +1042,34 @@ async def _process_admin_config_input(
     )
 
     notice = ""
-    if pending.field_name == "audit_recipient":
+    if pending.field_name in ("budget_req", "budget_tok"):
+        if not engine.is_owner(actor_uid) or is_group_chat:
+            await msg.reply_text("仅主人可在私聊修改 AI 预算。")
+            return True
+        maximum = 1000000 if pending.field_name == "budget_req" else 1000000000
+        try:
+            if not raw_text.isascii() or not raw_text.isdecimal() or len(raw_text) > 10:
+                raise ValueError
+            n = int(raw_text)
+            if not 0 <= n <= maximum:
+                raise ValueError
+        except ValueError:
+            engine.set_admin_input_state(msg.chat.id,actor_uid,target_cid,pending.field_name,pending.panel_msg_id)
+            await msg.reply_text(f"⚠️ 请输入 0～{maximum} 的整数，0 表示不限。",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("取消",callback_data=f"cfg:budget_cancel:{target_cid}")]]))
+            return True
+        req,tok = engine.ai_usage.limits(target_cid)
+        if pending.field_name == "budget_req":
+            req = n
+            notice = f"✅ 已保存每日请求上限：{n or '不限'}"
+        else:
+            tok = n
+            notice = f"✅ 已保存每日 Token 上限：{n or '不限'}"
+        engine.ai_usage.set_limits(target_cid,req,tok)
+        text,markup=build_budget_view(engine,gs,notice=notice)
+        await msg.reply_text(text,reply_markup=markup)
+        return True
+    elif pending.field_name == "audit_recipient":
         notice = await _bind_audit_recipient(engine, context.bot, gs, raw_text)
     elif pending.field_name == "announce_template":
         if raw_text.lower() in {"默认", "恢复默认", "reset", "default"}:
@@ -1131,7 +1217,7 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
 
     xray = extract_xray(msg, is_edited=False)
     raw_payload = inspect_raw_message_fields(msg)
-    want_vision = engine.llm.is_configured and engine.llm.vision_supported
+    want_vision = engine.llm.is_configured and getattr(engine.llm, "active_vision_supported", engine.llm.vision_supported)
     image_data_url = await extract_image_data_url(context.bot, msg) if want_vision else None
 
     summary = xray.format_for_ai(
@@ -1147,6 +1233,7 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
     raw_score = -1
     eff_score = -1
     ai_reason = "未配置 AI 模型（仅保存原始透视样本）"
+    ai_label = "未评分"
     used_vision = False
     if engine.llm.is_configured:
         try:
@@ -1161,6 +1248,7 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
             min_ai = 35 if has_promo_profile else 45
             if profile_boost > 0 and raw_score >= min_ai:
                 eff_score = min(100, raw_score + profile_boost)
+            ai_label = "广告／高度可疑" if verdict.is_spam else "正常／轻疑似（不能据此处罚）"
             ai_reason = verdict.reason or "(无)"
             used_vision = verdict.used_vision
         except Exception as exc:
@@ -1202,6 +1290,7 @@ async def _diagnose_forwarded_sample(update: Update, context: ContextTypes.DEFAU
         f"{' | 频道=' + orig_profile['personal_channel'][:80] if orig_profile.get('personal_channel') else ''}\n"
         f"• 画像信号：{flags_line}\n"
         f"{score_line}\n"
+        f"• AI 标签：{ai_label}\n"
         f"• AI 判定理由：{ai_reason}\n\n"
         f"✅ 完整 Bot API 原始结构与透视快照已存档（样本 #{sample_id}），可直接在服务器查看分析！"
     )
@@ -1243,6 +1332,30 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
     cancel_markup = InlineKeyboardMarkup(
         [[InlineKeyboardButton("❌ 取消输入", callback_data="aiconf:cancel")]]
     )
+
+    if field_name in ("backup_base_url", "backup_model", "backup_api_key"):
+        field = field_name.removeprefix("backup_")
+        if field == "api_key":
+            try:
+                await msg.delete()
+            except TelegramError:
+                pass
+        try:
+            if not raw_text:
+                raise ValueError("不能为空")
+            await engine.update_backup_config(field=field,value=raw_text)
+        except ValueError:
+            engine.set_owner_input_state(user.id,field_name)
+            await msg.reply_text("⚠️ 格式无效。地址须使用 https（仅回环可 http），模型/密钥不得含空格；先填地址。",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("取消",callback_data="aiconf:backup")]]))
+            return
+        label={"base_url":"备用接口地址","model":"备用模型名称","api_key":"备用密钥"}[field]
+        notice=f"✅ {label}已保存，自动接管仍关闭，完整配置后可授权开启。"
+        if field == "api_key":
+            notice += "\n请确认刚才的密钥消息已删除。"
+        text,markup=build_backup_view(engine,notice=notice)
+        await msg.reply_text(text,reply_markup=markup)
+        return
 
     if field_name == "api_key":
         # Best-effort cleanup of the plaintext secret message (Telegram may restrict deleting user DMs)
@@ -1836,6 +1949,58 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 pass
             return
 
+        if sub.startswith("backup"):
+            engine.clear_owner_input_state(user.id)
+            notice = ""
+            if sub in ("backup_url","backup_model","backup_key"):
+                field={"backup_url":"base_url","backup_model":"model","backup_key":"api_key"}[sub]
+                prompt={"base_url":"请发送备用 OpenAI 兼容地址（HTTPS，仅回环可 HTTP）",
+                        "model":"请发送备用模型名称",
+                        "api_key":"请发送备用服务的 API Key（不会复用主密钥，建议及时删除原消息）"}[field]
+                engine.clear_admin_input_state(msg_chat.id,user.id)
+                engine.set_owner_input_state(user.id,"backup_"+field)
+                await query.answer("请私聊输入")
+                await query.edit_message_text(prompt,reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("取消",callback_data="aiconf:backup")]]))
+                return
+            if sub == "backup_confirm":
+                await query.answer()
+                nonce=engine.begin_backup_consent(user.id)
+                vals=engine.backup_config()
+                await query.edit_message_text(
+                    "确认允许备用 AI 接收待审核聊天摘要及必要图片？主模型故障时将自动发送到你配置的备用地址，可能产生额外费用。"
+                    f"\n备用接口：{sanitize_url_for_display(vals['base_url'])}\n备用模型：{vals['model'] or '未设置'}",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("确认授权开启",callback_data=f"aiconf:backup_on:{nonce}"),
+                        InlineKeyboardButton("取消",callback_data="aiconf:backup")]]))
+                return
+            try:
+                if sub == "backup_on":
+                    await engine.confirm_backup_consent(user.id,parts[2] if len(parts)==3 else "")
+                    notice = "✅ 已授权开启自动接管。"
+                elif sub == "backup_off":
+                    await engine.update_backup_config(field="enabled", value="0")
+                    notice = "✅ 自动接管已关闭。"
+                elif sub == "backup_clear":
+                    await engine.update_backup_config(field="api_key",value="")
+                    notice = "✅ 备用密钥已清除，自动接管已关闭。"
+                elif sub == "backup_test":
+                    await query.answer("测试中（发送合成探针，不发送群聊数据）")
+                    report=await engine.probe_backup()
+                    notice=("✅ 文本连通" if report.text_ok else "❌ 文本测试失败")+("；识图通过" if report.vision_supported else "；识图未通过")
+                elif sub != "backup":
+                    await query.answer("未知操作")
+                    return
+            except ValueError as exc:
+                notice=f"⚠️ {exc}"
+            if sub != "backup_test":
+                await query.answer(notice[:180] or "已打开主备设置")
+            text,markup=build_backup_view(engine,notice=notice)
+            try:
+                await query.edit_message_text(text,reply_markup=markup)
+            except TelegramError:
+                pass
+            return
+
         if sub == "preset" and len(parts) == 3 and parts[2] in _AI_PRESETS:
             engine.clear_owner_input_state(user.id)
             label, base_url, model = _AI_PRESETS[parts[2]]
@@ -2291,6 +2456,51 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if action == "open":
         engine.clear_admin_input_state(panel_chat_id, user.id)
         toast = "已打开面板"
+    elif action in ("budget_menu", "budget_cancel", "budget_req", "budget_tok", "budget_reviews"):
+        if action == "budget_reviews":
+            records = engine.ai_usage.recent_reviews(cid)
+            lines = [f"📋 群 {gs.chat_title or cid} · 近期 AI 人工检查记录",
+                     "记录仅表示曾暂停 AI 处置，并非当前处罚状态。请核对原消息及审核工作台。"]
+            rows=[]
+            for r in records:
+                lines.append(f"#{r['mid']} · {r['reason']}")
+                if str(cid).startswith("-100"):
+                    rows.append([InlineKeyboardButton(f"查看原消息 #{r['mid']}",url=f"https://t.me/c/{str(cid)[4:]}/{r['mid']}")])
+            if not records:
+                lines.append("暂无记录")
+            try:
+                await context.bot.send_message(user.id,"\n".join(lines),reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+            except TelegramError:
+                await query.answer("请先私聊机器人 /start",show_alert=True)
+                return
+            await query.answer("已发送私聊")
+            return
+        if action in ("budget_req","budget_tok"):
+            if not engine.is_owner(user.id):
+                await query.answer("只有主人可修改 AI 费用额度",show_alert=True)
+                return
+            maximum=1000000 if action=="budget_req" else 1000000000
+            prompt=f"📊 群 {gs.chat_title or cid}：请输入 0～{maximum} 的每日{'请求数' if action=='budget_req' else 'Token'}上限，0 = 不限。"
+            kb=InlineKeyboardMarkup([[InlineKeyboardButton("取消",callback_data=f"cfg:budget_cancel:{cid}")]])
+            try:
+                sent=await context.bot.send_message(user.id,prompt,reply_markup=kb)
+            except TelegramError:
+                await query.answer("请先私聊机器人 /start",show_alert=True)
+                return
+            engine.clear_owner_input_state(user.id)
+            engine.clear_admin_input_state(panel_chat_id,user.id)
+            engine.set_admin_input_state(user.id,user.id,cid,action,getattr(sent,"message_id",None))
+            await query.answer("已发送到私聊，请输入")
+            return
+        engine.clear_admin_input_state(panel_chat_id,user.id)
+        engine.clear_admin_input_state(user.id,user.id)
+        await query.answer("已取消" if action=="budget_cancel" else "AI 用量与预算")
+        text,markup=build_budget_view(engine,gs)
+        try:
+            await query.edit_message_text(text,reply_markup=markup)
+        except TelegramError:
+            pass
+        return
     elif action in ("shop_panel", "raffle_panel"):
         feature = action.removesuffix("_panel")
         await context.application.bot_data["community_panel"].open(query, context.bot, cid, feature)
@@ -2704,7 +2914,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     elif action == "reprobe":
         await query.answer("正在重新探测模型多模态能力，请稍候...")
-        report = await engine.llm.probe_capabilities()
+        report = await engine.llm.probe_capabilities(chat_id=cid)
         text, markup = build_panel_view(engine, gs)
         try:
             await query.edit_message_text(text, reply_markup=markup)
