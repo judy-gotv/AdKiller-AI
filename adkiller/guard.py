@@ -443,7 +443,12 @@ class GuardEngine:
         self.cas = CASChecker(api_key=getattr(cfg, "cas_api_key", ""))
         self.captcha = SimpleCaptchaManager(storage=storage, timeout_seconds=90)
         self.mod_v22 = ModerationV22(storage.conn)
-        self.captcha.may_sanction = self.automatic_enforcement_allowed
+        self.captcha.may_sanction = lambda cid: (
+            self.is_group_allowed(cid) and self.storage.has_group(cid)
+            and self.automatic_enforcement_allowed(cid) and self.get_group_settings(cid).join_captcha
+        )
+        self.captcha.protected_member = lambda cid, uid: self.is_owner(uid) or self.storage.is_trusted(cid, uid)
+        self.captcha.notify_issue = self._captcha_notice
         self._image_readers = asyncio.Semaphore(2)
         self._shadow_flood = FloodTracker()
         self._shadow_moderation_mode: dict[int, bool] = {}
@@ -1752,6 +1757,12 @@ class GuardEngine:
         new_st = new_m.status
         user = new_m.user
 
+        self.captcha.observe_membership(
+            cm.chat.id, old_m, new_m, event_date=getattr(cm, "date", None),
+            actor_id=getattr(getattr(cm, "from_user", None), "id", None),
+            bot_id=getattr(context.bot, "id", None),
+        )
+
         # 0. Admin role / permission change: invalidate cache & update stale fallback immediately
         admin_statuses = (ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR)
         if old_st in admin_statuses or new_st in admin_statuses:
@@ -1952,6 +1963,13 @@ class GuardEngine:
                 )
                 if not gs.dry_run:
                     self._queue_review(msg, "ai_fallback_review", fallback.reason)
+
+    async def _captcha_notice(self, bot: Any, cid: int, detail: str) -> None:
+        for owner in self.get_owner_ids():
+            try:
+                await bot.send_message(owner, f"⚠️ 入群验证 · 群 {cid}\n{detail}\n可在群内 /config 查看累计状态。")
+            except TelegramError:
+                logger.warning("入群验证告警私信未送达")
 
     async def _review_alert(self, bot: Any, msg: Message, kind: str, detail: str) -> None:
         """Limit outage alerts per group. Never include the upstream body or message content."""

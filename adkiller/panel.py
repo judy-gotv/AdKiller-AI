@@ -453,6 +453,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
     )
     err_note = f" | AI异常 {m['ai_errors']}" if m.get("ai_errors") else ""
     reviews = engine.storage.first_review_summary(gs.chat_id)
+    cap_counts = engine.storage.captcha_summary(gs.chat_id)
 
     text = (
         f"🛡 {__app_name_cn__} v{__version__} 管理面板\n"
@@ -464,6 +465,9 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
         f"• CAS 黑库：{engine.cas.status() if gs.cas_enabled else '本群关闭'}\n"
         f"• 本群今日 CAS 请求：成功 {m['cas_successes']} / 失败 {m['cas_errors']}\n"
         f"• 首句审核（0.2.4 起累计）：进行中 {reviews['pending']} / 完成 {reviews['done']} / 失败 {reviews['failed']} / 中断 {reviews['interrupted']}\n"
+        f"• 入群验证（0.2.6 起累计）：待验证 {cap_counts['pending']} / 重启恢复 {cap_counts.get('recovered', 0)} / 安全跳过 {cap_counts.get('stale', 0)} / 异常未确认 {cap_counts.get('uncertain', 0)}\n"
+        f"• 验证通过 {cap_counts.get('verified', 0)} / 超时已软踢并解除封禁 {cap_counts.get('timeout', 0)}\n"
+        f"  重启恢复只保留可核实答题，超时不踢出，原禁言自然到期。\n"
         f"• 封禁阈值：{gs.spam_score} 分 | 灰区禁言：{'开' if gs.gray_zone_mute else '关'} | 白名单：{trusted} 人\n"
         f"• 群主题：{topic_line}\n"
         f"• 审计日志：{log_status}\n"
@@ -1752,8 +1756,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             if not engine.is_group_allowed(cid):
                 await query.answer("该群未在允许列表中", show_alert=True)
                 return
+            card = getattr(query, "message", None)
+            if not card or getattr(getattr(card, "chat", None), "id", None) != cid:
+                await query.answer("请使用原群当前验证按钮", show_alert=True)
+                return
             ok, feedback = await engine.captcha.handle_answer(
-                context.bot, cid, target_uid, user.id, choice
+                context.bot, cid, target_uid, user.id, choice, message_id=getattr(card, "message_id", None)
             )
             await query.answer(feedback, show_alert=not ok)
             extensions = getattr(engine, "community_extensions", None)
@@ -2376,7 +2384,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     elif action == "captcha":
         gs.join_captcha = not gs.join_captcha
         engine.storage.save_group(gs)
-        toast = f"简易入群验证已{'开启（请确保未与其他验证Bot冲突）' if gs.join_captcha else '关闭'}"
+        if not gs.join_captcha:
+            engine.captcha.cancel_group(cid)
+        toast = f"简易入群验证已{'开启（请确保未与其他验证Bot冲突）' if gs.join_captcha else '关闭：现有有限禁言自然到期，不再因验证超时踢出'}"
     elif action == "antiraid":
         if gs.antiraid_until > time.time():
             gs.antiraid_until = 0.0

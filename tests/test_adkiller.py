@@ -432,33 +432,46 @@ class TestSecurityReviewRegressions(unittest.TestCase):
 
     def test_08_captcha_finite_mute_rollback_and_unmute_failure(self) -> None:
         from telegram.error import Forbidden
+        from adkiller.captcha import PendingCaptcha, _CAPTCHA_FIELDS
 
         with tempfile.TemporaryDirectory() as tmp, Storage(str(Path(tmp) / "cap.db")) as db:
             cap = SimpleCaptchaManager(storage=db, timeout_seconds=90)
             user = SimpleNamespace(id=77, full_name="Newbie")
 
-            # Prompt send failure -> immediately rolls back mute
+            async def live_member(*_args):
+                entry = cap.pending[(-1001, 77)]
+                if bot_fail_send.restrict_chat_member.await_count == 0:
+                    return SimpleNamespace(status="member", user=user)
+                return SimpleNamespace(status="restricted", user=user, is_member=True, until_date=entry.mute_until,
+                                       **{f: False for f in _CAPTCHA_FIELDS})
+
+            # Prompt send failure -> rollback only after proving the original finite mute.
             bot_fail_send = SimpleNamespace(
-                restrict_chat_member=AsyncMock(),
+                restrict_chat_member=AsyncMock(return_value=True),
                 send_message=AsyncMock(side_effect=Forbidden("cannot send")),
-                get_chat=AsyncMock(return_value=SimpleNamespace(permissions=None)),
+                get_chat_member=AsyncMock(side_effect=live_member),
             )
             asyncio.run(cap.start_challenge(bot_fail_send, -1001, user))
             self.assertEqual(bot_fail_send.restrict_chat_member.call_count, 2)
-            # First call had finite until_date
             self.assertIn("until_date", bot_fail_send.restrict_chat_member.call_args_list[0].kwargs)
 
-            # Unmute failure during handle_answer -> must NOT falsely claim success or drop state!
-            db.save_captcha(-1001, 77, "orange", 501, time.time() + 60)
+            expires = time.time() + 60
+            entry = PendingCaptcha(-1001, 77, "orange", 501, expires,
+                                   mute_until=int(expires+60), issued_at=time.time()-30)
+            cap.pending[(-1001, 77)] = entry
+            db.save_captcha(-1001, 77, "orange", 501, expires,
+                            mute_until=entry.mute_until, issued_at=entry.issued_at)
             bot_fail_unmute = SimpleNamespace(
-                get_chat=AsyncMock(return_value=SimpleNamespace(permissions=None)),
+                get_chat_member=AsyncMock(return_value=SimpleNamespace(status="restricted", user=user,
+                    is_member=True, until_date=entry.mute_until, **{f: False for f in _CAPTCHA_FIELDS})),
                 restrict_chat_member=AsyncMock(side_effect=Forbidden("no rights")),
                 delete_message=AsyncMock(),
             )
-            ok, msg = asyncio.run(cap.handle_answer(bot_fail_unmute, -1001, 77, 77, "orange"))
+            ok, msg = asyncio.run(cap.handle_answer(bot_fail_unmute, -1001, 77, 77, "orange", message_id=501))
             self.assertFalse(ok)
             self.assertIn("失败", msg)
-            self.assertIsNotNone(db.get_captcha(-1001, 77))
+            self.assertEqual(db.get_captcha(-1001, 77)["phase"], "answer_uncertain")
+            self.assertEqual(db.get_captcha(-1001, 77)["mute_until"], int(expires+60))
 
     def test_09_antiraid_skips_restrict_when_remaining_under_45s(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -699,67 +712,66 @@ class TestSecurityReviewRegressions(unittest.TestCase):
             db.conn.close()
 
     def test_17_captcha_pass_and_timeout_are_mutually_exclusive(self) -> None:
-        from adkiller.captcha import PendingCaptcha
+        from adkiller.captcha import PendingCaptcha, _CAPTCHA_FIELDS
 
         async def _scenario() -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 db = Storage(str(Path(tmp) / "race.db"))
                 cap = SimpleCaptchaManager(storage=db, timeout_seconds=90)
 
-                # Case A: handle_answer claims first, pauses during unmute await; timeout wakes up -> MUST NOT kick!
+                def make_entry(uid, mid, expires):
+                    entry = PendingCaptcha(-1001, uid, "orange", mid, expires,
+                                           issued_at=expires-90, mute_until=int(expires+60))
+                    cap.pending[(-1001, uid)] = entry
+                    db.save_captcha(-1001, uid, "orange", mid, expires,
+                                    issued_at=entry.issued_at, mute_until=entry.mute_until)
+                    return entry
+
+                def member(entry):
+                    return SimpleNamespace(status="restricted", user=SimpleNamespace(id=entry.user_id),
+                        is_member=True, until_date=entry.mute_until, **{f: False for f in _CAPTCHA_FIELDS})
+
+                # Answer claims first; timeout may not kick while unmute is in flight.
                 in_unmute = asyncio.Event()
                 release_unmute = asyncio.Event()
-
                 async def slow_unmute(*args, **kwargs):
                     in_unmute.set()
                     await release_unmute.wait()
-
+                    return True
+                entry = make_entry(88, 701, time.time()+10)
                 bot = SimpleNamespace(
-                    get_chat=AsyncMock(return_value=SimpleNamespace(permissions=None)),
+                    get_chat_member=AsyncMock(return_value=member(entry)),
                     restrict_chat_member=AsyncMock(side_effect=slow_unmute),
-                    delete_message=AsyncMock(),
-                    ban_chat_member=AsyncMock(),
-                    unban_chat_member=AsyncMock(),
+                    delete_message=AsyncMock(), ban_chat_member=AsyncMock(), unban_chat_member=AsyncMock(),
                 )
-                entry = PendingCaptcha(
-                    chat_id=-1001, user_id=88, answer_key="orange", message_id=701, expires_at=time.time() + 10
-                )
-                cap.pending[(-1001, 88)] = entry
-                db.save_captcha(-1001, 88, "orange", 701, entry.expires_at)
-
-                ans_task = asyncio.create_task(cap.handle_answer(bot, -1001, 88, 88, "orange"))
+                ans_task = asyncio.create_task(cap.handle_answer(bot, -1001, 88, 88, "orange", message_id=701))
                 await in_unmute.wait()
-                # Timeout fires while unmute is in flight
                 await cap._expire_after(bot, entry, 0.0)
                 release_unmute.set()
                 ok, _ = await ans_task
                 self.assertTrue(ok)
                 bot.ban_chat_member.assert_not_called()
 
-                # Case B: timeout claims first, pauses during ban; user clicks button -> MUST NOT unmute/pass!
+                # Genuine expired live challenge claims first; late answer may not unmute/pass.
                 in_ban = asyncio.Event()
                 release_ban = asyncio.Event()
-
+                entry2 = make_entry(89, 702, time.time()-1)
                 async def slow_ban(*args, **kwargs):
                     in_ban.set()
                     await release_ban.wait()
-
+                    return True
+                async def get_member2(*args):
+                    if entry2.kick_until:
+                        return SimpleNamespace(status="kicked", user=SimpleNamespace(id=89), until_date=entry2.kick_until)
+                    return member(entry2)
                 bot2 = SimpleNamespace(
-                    get_chat=AsyncMock(return_value=SimpleNamespace(permissions=None)),
-                    restrict_chat_member=AsyncMock(),
-                    delete_message=AsyncMock(),
-                    ban_chat_member=AsyncMock(side_effect=slow_ban),
-                    unban_chat_member=AsyncMock(),
+                    get_chat_member=AsyncMock(side_effect=get_member2), restrict_chat_member=AsyncMock(),
+                    delete_message=AsyncMock(), ban_chat_member=AsyncMock(side_effect=slow_ban),
+                    unban_chat_member=AsyncMock(return_value=True),
                 )
-                entry2 = PendingCaptcha(
-                    chat_id=-1001, user_id=89, answer_key="orange", message_id=702, expires_at=time.time() + 10
-                )
-                cap.pending[(-1001, 89)] = entry2
-                db.save_captcha(-1001, 89, "orange", 702, entry2.expires_at)
-
                 exp_task = asyncio.create_task(cap._expire_after(bot2, entry2, 0.0))
                 await in_ban.wait()
-                ok2, _ = await cap.handle_answer(bot2, -1001, 89, 89, "orange")
+                ok2, _ = await cap.handle_answer(bot2, -1001, 89, 89, "orange", message_id=702)
                 release_ban.set()
                 await exp_task
                 self.assertFalse(ok2)
@@ -834,33 +846,39 @@ class TestSecurityReviewRegressions(unittest.TestCase):
             db.conn.close()
 
     def test_20_captcha_timeout_kick_uses_finite_until_date(self) -> None:
-        from adkiller.captcha import PendingCaptcha
+        from adkiller.captcha import PendingCaptcha, _CAPTCHA_FIELDS
         from telegram.error import TelegramError
 
         with tempfile.TemporaryDirectory() as tmp:
             db = Storage(str(Path(tmp) / "kick.db"))
             cap = SimpleCaptchaManager(storage=db, timeout_seconds=90)
-            entry = PendingCaptcha(
-                chat_id=-1001, user_id=77, answer_key="orange", message_id=901, expires_at=time.time() - 1
-            )
+            expires = time.time()-1
+            entry = PendingCaptcha(-1001, 77, "orange", 901, expires,
+                                   issued_at=expires-90, mute_until=int(expires+60))
             cap.pending[(-1001, 77)] = entry
-            db.save_captcha(-1001, 77, "orange", 901, entry.expires_at)
+            db.save_captcha(-1001, 77, "orange", 901, expires,
+                            issued_at=entry.issued_at, mute_until=entry.mute_until)
+            user = SimpleNamespace(id=77)
+            async def get_member(*args):
+                if entry.kick_until:
+                    return SimpleNamespace(status="kicked", user=user, until_date=entry.kick_until)
+                return SimpleNamespace(status="restricted", user=user, is_member=True, until_date=entry.mute_until,
+                                       **{f: False for f in _CAPTCHA_FIELDS})
 
             # Simulate unban failure / outage right after ban_chat_member
             bot = SimpleNamespace(
-                delete_message=AsyncMock(),
-                ban_chat_member=AsyncMock(),
+                delete_message=AsyncMock(), get_chat_member=AsyncMock(side_effect=get_member),
+                ban_chat_member=AsyncMock(return_value=True),
                 unban_chat_member=AsyncMock(side_effect=TelegramError("connection lost")),
             )
             before = int(time.time())
             asyncio.run(cap._expire_after(bot, entry, 0.0))
-
             bot.ban_chat_member.assert_awaited_once()
             until_date = bot.ban_chat_member.call_args.kwargs.get("until_date")
-            self.assertIsNotNone(until_date)
             self.assertGreaterEqual(until_date, before + 45)
             self.assertLessEqual(until_date, before + 300)
             self.assertIsNone(db.get_captcha(-1001, 77))
+            self.assertEqual(db.captcha_summary(-1001)["uncertain"], 1)
             db.conn.close()
 
     def test_21_owner_private_ai_config_hot_reload_persistence_and_access_control(self) -> None:

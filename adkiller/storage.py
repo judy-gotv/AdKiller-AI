@@ -188,6 +188,14 @@ class Storage:
                 PRIMARY KEY (chat_id, user_id)
             );
 
+            CREATE TABLE IF NOT EXISTS captcha_recovery_metrics (
+                chat_id INTEGER NOT NULL,
+                outcome TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                last_at REAL NOT NULL,
+                PRIMARY KEY (chat_id, outcome)
+            );
+
             CREATE TABLE IF NOT EXISTS pending_deletes (
                 chat_id INTEGER NOT NULL,
                 message_id INTEGER NOT NULL,
@@ -288,6 +296,12 @@ class Storage:
         for name, ddl in (("first_message_id", "INTEGER"), ("first_review_status", "TEXT")):
             if name not in user_cols:
                 self.conn.execute(f"ALTER TABLE user_stats ADD COLUMN {name} {ddl}")
+        cap_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(pending_captchas)")}
+        for name, ddl in (("mute_until", "INTEGER NOT NULL DEFAULT 0"),
+                          ("issued_at", "REAL NOT NULL DEFAULT 0"),
+                          ("phase", "TEXT NOT NULL DEFAULT 'pending'")):
+            if name not in cap_cols:
+                self.conn.execute(f"ALTER TABLE pending_captchas ADD COLUMN {name} {ddl}")
         self.conn.commit()
 
     def _row_to_group(self, row: sqlite3.Row, fallback_title: str = "") -> GroupSettings:
@@ -369,15 +383,16 @@ class Storage:
 
     # ---- Persisted pending captchas (survive restarts) ----
     def save_captcha(
-        self, chat_id: int, user_id: int, answer_key: str, message_id: int, expires_at: float
+        self, chat_id: int, user_id: int, answer_key: str, message_id: int, expires_at: float,
+        *, mute_until: int = 0, issued_at: float = 0, phase: str = "pending",
     ) -> None:
         self.conn.execute(
             """
             INSERT OR REPLACE INTO pending_captchas
-            (chat_id, user_id, answer_key, message_id, expires_at)
-            VALUES (?, ?, ?, ?, ?)
+            (chat_id, user_id, answer_key, message_id, expires_at, mute_until, issued_at, phase)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (chat_id, user_id, answer_key, message_id, expires_at),
+            (chat_id, user_id, answer_key, message_id, expires_at, mute_until, issued_at, phase),
         )
         self.conn.commit()
 
@@ -394,6 +409,46 @@ class Storage:
             (chat_id, user_id),
         )
         self.conn.commit()
+
+    def captcha_phase(self, chat_id: int, user_id: int, message_id: int, phase: str) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE pending_captchas SET phase=? WHERE chat_id=? AND user_id=? AND message_id=?",
+                (phase, chat_id, user_id, message_id),
+            )
+            return cur.rowcount == 1
+
+    def _captcha_metric(self, chat_id: int, outcome: str) -> None:
+        self.conn.execute(
+            """INSERT INTO captcha_recovery_metrics(chat_id,outcome,count,last_at) VALUES (?,?,1,?)
+            ON CONFLICT(chat_id,outcome) DO UPDATE SET count=count+1,last_at=excluded.last_at""",
+            (chat_id, outcome, time.time()),
+        )
+
+    def note_captcha(self, chat_id: int, outcome: str) -> None:
+        with self.conn:
+            self._captcha_metric(chat_id, outcome)
+
+    def finish_captcha(self, chat_id: int, user_id: int, message_id: int, outcome: str) -> bool:
+        """Retire only this exact challenge, never a replacement, with its result atomically."""
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM pending_captchas WHERE chat_id=? AND user_id=? AND message_id=?",
+                (chat_id, user_id, message_id),
+            )
+            if cur.rowcount == 1:
+                self._captcha_metric(chat_id, outcome)
+                return True
+            return False
+
+    def captcha_summary(self, chat_id: int) -> dict[str, int]:
+        metrics = {r["outcome"]: int(r["count"]) for r in self.conn.execute(
+            "SELECT outcome,count FROM captcha_recovery_metrics WHERE chat_id=?", (chat_id,)
+        )}
+        metrics["pending"] = int(self.conn.execute(
+            "SELECT count(*) FROM pending_captchas WHERE chat_id=?", (chat_id,)
+        ).fetchone()[0])
+        return metrics
 
     def list_pending_captchas(self) -> list[dict]:
         rows = self.conn.execute("SELECT * FROM pending_captchas").fetchall()
