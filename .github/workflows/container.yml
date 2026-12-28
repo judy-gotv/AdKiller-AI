@@ -96,6 +96,7 @@ jobs:
           test -s tests/container_media_smoke.py
           test -s tests/fixtures/moderation-zh.jpg
           test -s tests/fixtures/moderation-qr.jpg
+          test -s tests/fixtures/moderation-text.pdf
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build and run the candidate offline
@@ -116,7 +117,7 @@ jobs:
           FIXTURES: ${{ steps.fixtures.outcome }}
           SMOKE: ${{ steps.candidate_smoke.outcome }}
         run: |
-          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR/PDF/TXT check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [test, image-smoke]
@@ -201,6 +202,7 @@ jobs:
           test -s tests/container_media_smoke.py
           test -s tests/fixtures/moderation-zh.jpg
           test -s tests/fixtures/moderation-qr.jpg
+          test -s tests/fixtures/moderation-text.pdf
       - name: Run the published platform offline on native hardware
         id: published_smoke
         env:
@@ -221,7 +223,7 @@ jobs:
           FIXTURES: ${{ steps.fixtures.outcome }}
           SMOKE: ${{ steps.published_smoke.outcome }}
         run: |
-          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR/PDF/TXT check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: [test, publish, published-smoke]
