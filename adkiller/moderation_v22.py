@@ -32,6 +32,7 @@ _CONFIG = {
     "join_window": (60, 10, 600),
     "raid_seconds": (900, 60, 3600),
     "escalation": (0, 0, 1),
+    "high_risk_direct": (0, 0, 1),
     "strike_hours": (48, 1, 336),
     "mute_minutes": (30, 1, 1440),
     "ban_after": (3, 3, 10),
@@ -190,7 +191,7 @@ class ModerationV22:
         ).fetchone() is not None
 
     def tier(self, cid: int, uid: int, mid: int, trigger: str, proposed: str,
-             config: dict[str, int], *, dry: bool, now: float) -> str:
+             config: dict[str, int], *, dry: bool, now: float, confirmed_high_risk: bool = False) -> str:
         if not config.get("escalation") or trigger not in _MEDIUM_CASES:
             return proposed
         min_time = now - config["strike_hours"] * 3600
@@ -206,7 +207,13 @@ class ModerationV22:
                 "SELECT COUNT(*) FROM mv22_strikes WHERE chat=? AND uid=? AND occurred>=?",
                 (cid, uid, min_time),
             ).fetchone()[0] + 1
-            action = "warn" if count == 1 else ("ban" if proposed == "ban" and count >= config["ban_after"] else "mute_review")
+            # Only a positive raw AI verdict / independently verified AI cache
+            # at the current ban threshold can skip the ladder. A gray-zone
+            # verdict, locally scored result or escalation-only boost cannot.
+            direct = (config.get("high_risk_direct") and confirmed_high_risk and proposed == "ban"
+                      and trigger in {"ai_text", "ai_vision", "edited_ai", "spam_cache"})
+            action = ("ban" if direct else "warn" if count == 1 else
+                      ("ban" if proposed == "ban" and count >= config["ban_after"] else "mute_review"))
             if not dry:
                 self.conn.execute("DELETE FROM mv22_strikes WHERE chat=? AND uid=? AND occurred<?",
                                   (cid, uid, now - _CONFIG["strike_hours"][2] * 3600))
@@ -392,6 +399,7 @@ def _home(engine, cid: int, bot, note: str = ""):
         [b("群守护：" + ("开" if opts["raid"] and active else "关"), "raid"), b("配置守护", "raid_fields")],
         [b("阶梯式处罚：" + ("开" if opts["escalation"] and active else "关"), "escalation"),
          b("配置处罚", "tiers")],
+        [b("明确高风险跳过提醒：" + ("开" if opts["high_risk_direct"] else "关"), "high_risk_direct")],
         [b(f"图片文字：{'开' if opts['ocr'] and active else '关'}", "ocr"),
          b(f"二维码：{'开' if opts['qr'] and active else '关'}", "qr")],
     ]
@@ -417,6 +425,10 @@ def _home(engine, cid: int, bot, note: str = ""):
         f"；当前{'剩余 ' + str(remaining) + ' 秒' if remaining else '未触发'}。只限制本轮新人的链接和媒体。\n"
         f"阶梯：提醒 → 禁言 {opts['mute_minutes']} 分钟 → 第 {opts['ban_after']} 次高风险可封禁；"
         f"累计 {opts['strike_hours']} 小时。CAS 等硬规则不改。\n"
+        f"明确高风险广告跳过首次提醒：{'开启' if opts['high_risk_direct'] else '关闭'}"
+        f"（{'生效' if opts['high_risk_direct'] and opts['escalation'] and active else '阶梯开启且试点可用时生效'}）。\n"
+        f"仅 AI 明确广告且原始风险分达到本群封禁阈值 {gs.spam_score} 分时按当前模式直接处置；"
+        "灰区、画像/重复加权达到阈值但原始分不足的结果仍走阶梯。试运行、白名单和管理员保护不变。\n"
         f"本地识别工具：文字{'就绪' if ocr_ok else '未安装'} / 二维码{'就绪' if qr_ok else '未安装'}。"
         "仅解析、可送已配置 AI 复核；不访问二维码链接。"
     )
@@ -516,14 +528,15 @@ async def handle_panel(update, context) -> None:
         return
     await q.answer()
     note = ""
-    if action in {"raid", "escalation", "ocr", "qr"}:
+    if action in {"raid", "escalation", "high_risk_direct", "ocr", "qr"}:
         new = 1 - store.settings(cid)[action]
         available = media_support()
         if new and ((action == "ocr" and not available[0]) or (action == "qr" and not available[1])):
             note = "系统未安装识别工具（Docker 镜像预装）。"
         else:
             store.set(cid, action, new)
-            note = "已保存。"
+            note = ("已保存：明确高风险广告跳过首次提醒" + ("开启。" if new else "关闭。")
+                    if action == "high_risk_direct" else "已保存。")
     elif action == "raid_clear":
         store.clear_raid(cid)
         note = "本轮群守护已结束。"

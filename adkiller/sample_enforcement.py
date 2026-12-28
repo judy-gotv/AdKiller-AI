@@ -639,7 +639,8 @@ class SampleActions:
                       trigger_type=("ai_vision" if verdict.used_vision else "ai_text") if action=="ban" else "gray_zone",
                       score=score, reason=reason, xray=xray, profile=profile, exact_sample=True, sample_progress=progress,
                       cache_revision=cache_revision,
-                      retry_requester=requester, retry_revalidate=revalidate)
+                      retry_requester=requester, retry_revalidate=revalidate,
+                      confirmed_high_risk=(verdict.is_spam and verdict.score >= max(65,current.spam_score)))
             result = result or "未完成操作；请人工复核"
         except Exception:
             result = "执行异常，结果不确定；请人工复核，不自动重试"

@@ -257,6 +257,26 @@ class SampleTests(unittest.IsolatedAsyncioTestCase):
         self.bot.delete_message.assert_not_awaited()
         self.bot.ban_chat_member.assert_not_awaited()
 
+    async def test_high_risk_sample_first_strike_executes_original_source(self):
+        self.engine.mod_v22.set(self.group.id,"escalation",1)
+        self.engine.mod_v22.set(self.group.id,"high_risk_direct",1)
+        with patch("adkiller.guard.pilot_moderation", return_value=True):
+            result=await self.s.review(self.bot,self.msg,99)
+        self.assertIn("已删消息并永久封禁",result)
+        self.bot.delete_message.assert_awaited_once_with(self.group.id,85)
+        self.bot.ban_chat_member.assert_awaited_once_with(self.group.id,51,revoke_messages=True)
+        row=self.db.conn.execute("SELECT * FROM sample_review_history").fetchone()
+        self.assertEqual((row["deleted"],row["banned"]),("confirmed","confirmed"))
+
+    async def test_high_risk_sample_delete_failure_no_followup_penalty(self):
+        self.engine.mod_v22.set(self.group.id,"escalation",1)
+        self.engine.mod_v22.set(self.group.id,"high_risk_direct",1)
+        self.bot.delete_message.side_effect=BadRequest("message not found")
+        with patch("adkiller.guard.pilot_moderation", return_value=True):
+            result=await self.s.review(self.bot,self.msg,99)
+        self.assertIn("未追加封禁",result)
+        self.bot.ban_chat_member.assert_not_awaited()
+
     async def test_panel_switch_and_record_view(self):
         from adkiller.panel import build_panel_view, handle_callback
         await self.s.review(self.bot,self.msg,99)

@@ -191,6 +191,90 @@ class ModerationV22Tests(unittest.IsolatedAsyncioTestCase):
         self.bot.ban_chat_member.assert_awaited_once_with(-1001, 42, revoke_messages=True)
         self.assertEqual([call.args[2] for call in self.wb.record_penalty.call_args_list], ["mute", "ban"])
 
+    async def test_high_risk_opt_in_direct_ban_and_strike_idempotence(self):
+        self.store.set(-1001, "escalation", 1)
+        self.assertEqual(self.store.settings(-1001)["high_risk_direct"],0)
+        self.store.set(-1001, "high_risk_direct", 1)
+        self.llm.is_configured = True
+        self.llm.classify.return_value = SpamVerdict(True, 99, "明确广告")
+        await self.msg(80, "人工构造的明确高风险广告样本")
+        self.bot.delete_message.assert_awaited_once_with(-1001,80)
+        self.bot.ban_chat_member.assert_awaited_once_with(-1001,42,revoke_messages=True)
+        self.assertIn("明确高风险广告跳过阶梯提醒",self.actions()[-1]["reason"])
+        self.assertEqual(self.storage.conn.execute("SELECT action FROM mv22_strikes WHERE mid=80").fetchone()[0],"ban")
+        await self.msg(80,"人工构造的明确高风险广告样本")
+        self.bot.ban_chat_member.assert_awaited_once()
+        self.assertEqual(self.storage.conn.execute("SELECT COUNT(*) FROM mv22_strikes WHERE mid=80").fetchone()[0],1)
+
+    async def test_gray_zone_and_profile_boost_do_not_bypass_ladder(self):
+        self.store.set(-1001,"escalation",1)
+        self.store.set(-1001,"high_risk_direct",1)
+        self.llm.is_configured=True
+        self.group.spam_score=80
+        self.storage.save_group(self.group)
+        self.llm.classify.return_value=SpamVerdict(True,70,"灰区")
+        await self.msg(81,"人工构造的疑似广告样本",uid=43)
+        self.assertIn("此轮只提醒", self.bot.send_message.await_args_list[0].args[1])
+        with patch("adkiller.guard.analyze_profile_risk",return_value=(["引流"],20,True)):
+            await self.msg(82,"人工构造的疑似广告加权样本",uid=44)
+        self.bot.delete_message.assert_not_awaited()
+        self.bot.ban_chat_member.assert_not_awaited()
+        self.assertEqual([r[0] for r in self.storage.conn.execute("SELECT action FROM mv22_strikes ORDER BY mid")],["warn","warn"])
+
+    async def test_high_risk_dry_run_and_negative_verdict_never_punish(self):
+        self.store.set(-1001,"escalation",1)
+        self.store.set(-1001,"high_risk_direct",1)
+        self.llm.is_configured=True
+        self.group.dry_run=True
+        self.storage.save_group(self.group)
+        self.llm.classify.return_value=SpamVerdict(True,99,"明确广告")
+        await self.msg(83,"人工构造的试运行高风险广告")
+        self.assertTrue(any("永久封禁" in row["reason"] and row["dry_run"] for row in self.actions()))
+        self.assertEqual(self.storage.conn.execute("SELECT COUNT(*) FROM mv22_strikes").fetchone()[0],0)
+        self.group.dry_run=False
+        self.storage.save_group(self.group)
+        self.llm.classify.return_value=SpamVerdict(False,60,"正常")
+        await self.msg(84,"人工构造的普通正常消息")
+        self.bot.delete_message.assert_not_awaited()
+        self.bot.ban_chat_member.assert_not_awaited()
+
+    async def test_high_risk_whitelist_and_typed_cache_provenance(self):
+        self.store.set(-1001,"escalation",1)
+        self.store.set(-1001,"high_risk_direct",1)
+        self.llm.is_configured=True
+        self.llm.classify.return_value=SpamVerdict(True,99,"明确广告")
+        self.storage.trust_user(-1001,42,"trusted")
+        await self.msg(85,"白名单发送者的测试消息")
+        self.bot.delete_message.assert_not_awaited()
+        self.llm.classify.assert_not_awaited()
+        from adkiller.xray import extract_xray
+        content="独立纯内容 AI 已确认广告的测试文本足够长"
+        msg=_fake_msg(chat_id=-1001,msg_id=86,user_id=43,text=content)
+        fp=self.engine.spam_cache.fingerprint_message(-1001,extract_xray(msg),None)
+        self.assertIsNotNone(fp)
+        self.engine.spam_cache.remember(fp,99,"纯本地规则")
+        await self.msg(86,content,uid=43)
+        self.bot.delete_message.assert_not_awaited()
+        self.engine.spam_cache.remember(fp,99,"纯内容 AI 验证",confirmed_ai=True)
+        await self.msg(87,content,uid=44)
+        self.bot.delete_message.assert_awaited_once_with(-1001,87)
+        self.bot.ban_chat_member.assert_awaited_once_with(-1001,44,revoke_messages=True)
+
+    async def test_high_risk_panel_toggle_and_persistence(self):
+        self.store.set(-1001,"escalation",1)
+        admin=NS(id=1,is_bot=False)
+        q=NS(data="mv22:-1001:high_risk_direct",from_user=admin,
+             message=NS(chat=NS(id=-1001,type="supergroup")),answer=AsyncMock(),edit_message_text=AsyncMock())
+        self.bot.get_chat_member.return_value=NS(status="administrator",can_delete_messages=True,can_restrict_members=True)
+        await handle_panel(NS(callback_query=q),self.ctx)
+        self.assertEqual(self.store.settings(-1001)["high_risk_direct"],1)
+        self.assertIn("已保存：明确高风险广告跳过首次提醒开启",q.edit_message_text.await_args.args[0])
+        self.assertIn("明确高风险跳过提醒：开",[b.text for row in q.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row])
+        from adkiller.moderation_v22 import ModerationV22
+        self.assertEqual(ModerationV22(self.storage.conn).settings(-1001)["high_risk_direct"],1)
+        await handle_panel(NS(callback_query=q),self.ctx)
+        self.assertEqual(self.store.settings(-1001)["high_risk_direct"],0)
+
     async def test_captionless_qr_is_read_only_and_not_fetched(self):
         self.group.first_message_only = True
         self.storage.increment_clean_count(-1001, 42)

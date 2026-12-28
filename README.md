@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.6</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.7</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -11,11 +11,12 @@
 
 ---
 
-## v0.2.7 候选更新：统一识图、审核生命周期与安全迁移（尚未发布）
+## v0.2.7 更新一览：统一识图、审核生命周期与安全迁移
 
 | 功能 | 入口与行为 |
 | --- | --- |
 | **主备 AI 识图一致性** | 普通自动审核、私聊诊断、原群样本确认及 `/checkspam` 统一图片准备与实际请求策略；首次故障切换也可使用已授权的识图备用模型。 |
+| **明确高风险广告跳过首次提醒** | 群内 `/config` → **审核与风控** → **明确高风险跳过提醒**（默认关）。阶梯式处罚已开启时，明确正向 AI 裁决的原始分数达到本群封禁阈值，或独立纯内容 AI 验证广告缓存达阈值，直接执行原处置模式；灰区、加权才达阈值及本地规则仍走阶梯。试运行、豁免及原处罚阈值不变。 |
 | **审核缓存随配置更新** | `/config` → **审核缓存**。持久化全局模型及分群规则代次，旧缓存、疑似提示和旧重复升权不跨代复用，支持仅本群手动失效；不删除历史记录。 |
 | **AI 自检故障恢复** | 主人私聊 AI 主备设置与群面板显示已经验证的能力和临时故障状态。真正的群审核恢复后按冷却期对同一模型复测合成图，最多一次初始 60 秒、后续 300 秒间隔；群识图权限和预算均须允许。不是后台持续探测，明确不支持识图或颜色不通过需手动复测。 |
 | **退群重进重新审核** | `/config` 展示重进审核统计。收到可信 Telegram 成员事件后开始新会话，首句及分层审核重新计数，历史正常次数与审计仍保留，原会话的结果不得影响重新加入的成员。 |
@@ -124,11 +125,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.6`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.7`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.6 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.6/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.7 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.7/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest

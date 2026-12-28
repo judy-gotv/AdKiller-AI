@@ -350,7 +350,7 @@ class SpamFingerprintCache:
     def __init__(self, ttl_seconds: int = 1800, max_entries: int = 2000, *, revision_for=None) -> None:
         self.ttl = ttl_seconds
         self.max_entries = max_entries
-        self._items: dict[str, tuple[float, int, str]] = {}
+        self._items: dict[str, tuple[float, int, str, bool]] = {}
         self.revision_for = revision_for
 
     def scoped_key(self, key: Optional[str], revision: CacheRevision | None = None) -> Optional[str]:
@@ -456,13 +456,19 @@ class SpamFingerprintCache:
         entry = self._items.get(key)
         if not entry:
             return None
-        expires_at, score, reason = entry
+        expires_at, score, reason, _ = entry
         if expires_at <= ts:
             self._items.pop(key, None)
             return None
         if score < min_score:
             return None
         return score, reason
+
+    def confirmed_ai(self, key: Optional[str], *, min_score: int,
+                     revision: CacheRevision | None = None) -> bool:
+        key = self.scoped_key(key, revision)
+        entry = self._items.get(key) if key else None
+        return bool(entry and entry[0] > time.time() and entry[1] >= min_score and entry[3])
 
     def remember(
         self,
@@ -472,6 +478,7 @@ class SpamFingerprintCache:
         *,
         now: Optional[float] = None,
         revision: CacheRevision | None = None,
+        confirmed_ai: bool = False,
     ) -> None:
         key = self.scoped_key(key, revision)
         if not key:
@@ -483,7 +490,7 @@ class SpamFingerprintCache:
                 self._items.pop(k, None)
             if len(self._items) >= self.max_entries:
                 self._items.pop(next(iter(self._items)))
-        self._items[key] = (ts + self.ttl, score, reason)
+        self._items[key] = (ts + self.ttl, score, reason, confirmed_ai)
 
 
 class GuardEngine:
@@ -2816,6 +2823,8 @@ class GuardEngine:
                 xray=xray,
                 profile=profile,
                 cache_revision=cache_revision,
+                confirmed_high_risk=self.spam_cache.confirmed_ai(
+                    msg_fp, min_score=max(65, gs.spam_score), revision=cache_revision),
             )
             return
 
@@ -3095,7 +3104,7 @@ class GuardEngine:
                         if (pure_verdict.is_spam and pure_verdict.score >= gs.spam_score
                                 and (not image_data_url or pure_verdict.used_vision)):
                             self.spam_cache.remember(
-                                msg_fp, pure_verdict.score, pure_verdict.reason, revision=cache_revision
+                                msg_fp, pure_verdict.score, pure_verdict.reason, revision=cache_revision, confirmed_ai=True
                             )
                     except ReviewSuperseded:
                         raise
@@ -3141,6 +3150,8 @@ class GuardEngine:
                 profile=profile,
                 extra_msg_ids=prev_msg_ids + repeat_extra_ids,
                 cache_revision=cache_revision,
+                confirmed_high_risk=(ai_confirmed and not used_basic_rules and not ai_failed
+                                     and raw_content_score >= max(65, gs.spam_score)),
             )
 
             # If multiple earlier accounts posted identical spam content (raw content score >= threshold),
@@ -3271,6 +3282,7 @@ class GuardEngine:
         cache_revision: CacheRevision | None = None,
         retry_requester: int | None = None,
         retry_revalidate: Any = None,
+        confirmed_high_risk: bool = False,
     ) -> Optional[str]:
         self._assert_review_current()
         chat = msg.chat
@@ -3314,9 +3326,16 @@ class GuardEngine:
             requester=retry_requester, original_check=retry_revalidate, cache_revision=cache_revision,
         )
         proposed = action
+        direct_high_risk = bool(tier_cfg.get("escalation") and tier_cfg.get("high_risk_direct")
+                                and confirmed_high_risk and proposed == "ban"
+                                and score >= max(65, gs.spam_score)
+                                and trigger_type in {"ai_text", "ai_vision", "edited_ai", "spam_cache"})
         if user and not is_channel_speaker:
             action = self.mod_v22.tier(chat.id, actor_id, msg.message_id, trigger_type,
-                                       action, tier_cfg, dry=shadow, now=now)
+                                       action, tier_cfg, dry=shadow, now=now,
+                                       confirmed_high_risk=direct_high_risk)
+            if direct_high_risk and action == "ban":
+                reason += "（明确高风险广告跳过阶梯提醒）"
         def note_sample(**values):
             # Record each mutation boundary before/after the actual Telegram call.
             # Before a call the outcome is uncertain; only a confirmed return is success.
