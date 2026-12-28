@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -258,6 +259,10 @@ def mask_api_key(key: str) -> str:
     return f"{cleaned[:4]}••••••{cleaned[-4:]}"
 
 
+class ProbeColorMismatch(ValueError):
+    """A fixed known-color image was not recognized."""
+
+
 class UniversalAIClient:
     """Model-agnostic OpenAI-compatible client: configure ONE model, auto-detect Vision.
 
@@ -286,6 +291,12 @@ class UniversalAIClient:
         self.vision_note: str = ""
         self.config_warning: str = ""
         self.usage_store = None
+        self._capability_store = None
+        self._provider_route = "primary"
+        self._vision_state = "unknown"
+        self._recovery_due = 0.0
+        self._probe_lock = asyncio.Lock()
+        self._probe_epoch = 0
         self.vision_permission = None  # bound by GuardEngine for actual group media
         self.backup = None
         self.backup_enabled = False
@@ -307,6 +318,7 @@ class UniversalAIClient:
         Refuses to construct an API client for any non-compliant base_url (e.g. remote plaintext HTTP),
         falling back cleanly to pure local defense mode with a visible admin warning.
         """
+        prior_capability_key = self._capability_key() if self._capability_store else None
         if api_key is not None:
             self.api_key = api_key.strip()
         if base_url is not None:
@@ -339,13 +351,99 @@ class UniversalAIClient:
 
         self.text_ready = False
         self.vision_supported = False
+        self._vision_state = "unknown"
+        self._recovery_due = 0.0
+        self._probe_epoch += 1
         if self.config_warning:
             self.vision_note = self.config_warning
         else:
             self.vision_note = (
                 "未配置大模型（纯本地基础防护模式）" if not self.is_configured else "尚未检测"
             )
+        if prior_capability_key is not None and prior_capability_key != self._capability_key():
+            # A deliberate config edit invalidates previous proof permanently,
+            # even if a later edit returns to the former service.
+            try:
+                self._capability_store.delete_meta(f"ai_{self._provider_route}_capability")
+            except sqlite3.Error:
+                logger.warning("旧 AI 识图能力记录清理失败；不采用旧能力")
+        else:
+            self._restore_capability()
         return old_client
+
+    def bind_capability_store(self, storage, route):
+        self._capability_store = storage
+        self._provider_route = route
+        self._restore_capability()
+
+    def _capability_key(self):
+        # Match the exact endpoint/path, model and credential; no raw secrets in
+        # these metadata records (which are excluded from operator backup exports).
+        return hashlib.sha256(json.dumps([self.base_url,self.model,self.api_key],
+                                      ensure_ascii=False).encode()).hexdigest()
+
+    def _restore_capability(self):
+        if not self._capability_store or not self.is_configured:
+            return
+        raw = self._capability_store.get_meta(f"ai_{self._provider_route}_capability")
+        if not raw:
+            return
+        try:
+            state = json.loads(raw)
+            if state["config"] != self._capability_key() or state["state"] not in {"ready","transient","rejected","unknown"}:
+                # Never fall back to an unrelated/stale legacy backup proof.
+                self.vision_supported = False
+                self._vision_state = "unknown"
+                return
+            self._vision_state = state["state"]
+            self.vision_supported = bool(state["supported"]) and self._vision_state in {"ready","transient"}
+            if self._vision_state == "transient":
+                self._recovery_due = time.monotonic()+max(0,min(300,float(state["retry_at"])-time.time()))
+            self.vision_note = self.capability_label()
+        except (KeyError, TypeError, ValueError):
+            self.vision_supported = False
+            self._vision_state = "unknown"
+            return
+
+    def _save_capability(self):
+        if not self._capability_store or not self.is_configured:
+            return
+        try:
+            vals = {f"ai_{self._provider_route}_capability": json.dumps({
+                "config": self._capability_key(), "state":self._vision_state,
+                "supported":self.vision_supported,
+                "retry_at":time.time()+max(0,self._recovery_due-time.monotonic()),
+            },separators=(",",":"))}
+            if self._provider_route == "backup":
+                vals["ai_backup_vision"] = "1" if self.vision_supported else "0"
+            self._capability_store.set_meta_many(vals)
+        except sqlite3.Error:
+            logger.warning("AI 识图能力状态保存失败；仅保留本次进程内状态")
+
+    @property
+    def vision_can_attempt(self):
+        return bool(self.vision_supported and self._vision_state != "transient")
+
+    def capability_label(self):
+        if self._vision_state == "transient":
+            return ("曾通过识图自检（暂时故障，暂按纯文字，等待恢复复测）" if self.vision_supported
+                    else "识图尚未证实（暂时故障，等待恢复复测）")
+        if self._vision_state == "rejected":
+            return "识图探针被拒绝或颜色验证失败（纯文字，可手动重测）"
+        if self.vision_supported:
+            return "已通过识图自检"
+        return "未验证识图／纯文字"
+
+    def _vision_outcome(self, state, detail, *, recovery=False):
+        self._vision_state = state
+        if state == "ready":
+            self.vision_supported = True
+        elif state == "rejected":
+            self.vision_supported = False
+        # Transport/auth/rate/credits errors never erase known support.
+        self._recovery_due = time.monotonic() + (300 if recovery else 60) if state == "transient" else 0.0
+        self.vision_note = detail
+        self._save_capability()
 
     async def reconfigure(
         self,
@@ -365,6 +463,9 @@ class UniversalAIClient:
     async def set_backup(self, client, enabled=False):
         old = self.backup
         self.backup = client
+        if client:
+            client.usage_store = self.usage_store
+            client._provider_route = "backup"
         self.backup_enabled = bool(enabled and client and client.is_configured)
         self._primary_until = self._backup_until = 0.0
         self._primary_probe_busy = False
@@ -392,14 +493,15 @@ class UniversalAIClient:
             return False
         if self.backup_enabled and self.backup and (
                 self._primary_until > time.monotonic() or self._primary_probe_busy):
-            return self.backup_vision_supported and self._backup_until <= time.monotonic()
-        return self.vision_supported
+            return bool(self.backup_vision_supported and self.backup.vision_can_attempt
+                        and self._backup_until <= time.monotonic())
+        return self.vision_can_attempt
 
     def vision_status(self) -> str:
-        primary = "已通过识图自检" if self.is_configured and self.vision_supported else "未验证识图／纯文字"
+        primary = self.capability_label()
         if not self.is_configured:
             return "未配置主模型；识图暂停"
-        standby = "已通过识图自检" if self.backup_vision_supported else "未验证识图／纯文字"
+        standby = self.backup.capability_label() if self.backup else "未验证识图／纯文字"
         if not self.backup_enabled:
             standby = "未授权接管"
         return f"主模型：{primary}；备用：{standby}；{self.backup_status()}"
@@ -427,108 +529,137 @@ class UniversalAIClient:
             except Exception:
                 pass
 
-    async def _request(self, client, model, messages, chat_id):
+    async def _request(self, client, model, messages, chat_id, *, validate, route=None, purpose="review", retry=False):
         try:
-            reservation = self.usage_store.reserve(chat_id,messages) if (
-                self.usage_store and chat_id is not None) else None
+            reservation = self.usage_store.reserve(chat_id,messages,route=route or self._provider_route,
+                                                    purpose=purpose,retry=retry) if self.usage_store else None
         except sqlite3.Error as exc:
-            raise AIBudgetExceeded("无法核实本群额度") from exc
-        resp = await client.chat.completions.create(model=model,messages=messages,timeout=self.timeout)
-        usage = _extract_usage(resp)
-        if reservation:
-            try:
-                self.usage_store.settle(reservation,max(0,usage[0])+max(0,usage[1]))
-            except sqlite3.Error:
-                # Reservation was already durably counted. Do not make another billable
-                # request merely because settlement failed; retain the estimated charge.
-                logger.warning("AI 用量结算保存失败，保留该尝试的预留额度")
-        return resp,usage
+            raise AIBudgetExceeded("无法核实 AI 用量额度") from exc
+        usage = None
+        succeeded = False
+        settled = False
+        try:
+            resp = await client.chat.completions.create(model=model,messages=messages,timeout=self.timeout)
+            usage = _extract_usage(resp)
+            result = validate(resp)
+            succeeded = True
+            settled = True
+            return result, usage
+        except Exception:
+            settled = True
+            raise
+        finally:
+            # Cancellation leaves the request unconfirmed: it may have reached
+            # the provider. Keep its reservation; do not invent a zero-cost result.
+            if settled and reservation:
+                try:
+                    self.usage_store.finish(reservation,usage,succeeded=succeeded)
+                except sqlite3.Error:
+                    logger.warning("AI 用量结算保存失败，保留该尝试的预留额度")
+
+    @staticmethod
+    def _validate_text_probe(resp):
+        content = (resp.choices[0].message.content or "").strip() if resp.choices else ""
+        if parse_verdict_json(content)[:2] != (False, 10):
+            raise ValueError("模型未按要求返回测试结果")
+        data = json.loads(content[content.find("{"):content.rfind("}")+1])
+        if type(data.get("state")) is not int or data["state"] != 0 or data.get("spam_score") != 10:
+            raise ValueError("模型未按要求返回测试结果")
+        return True
+
+    @staticmethod
+    def _validate_color_probe(resp):
+        color = (resp.choices[0].message.content or "").strip() if resp.choices else ""
+        if color.casefold().strip(" .!。") not in {"orange","橙色","橘色"}:
+            raise ProbeColorMismatch("图片颜色校验未通过")
+        return True
+
+    async def _probe_vision(self, client, model, chat_id, *, recovery=False, current):
+        # A recovery probe is one small generated image after a real successful
+        # review. Never re-send chat data or re-probe an acknowledged unsupported model.
+        probe_img = _make_probe_jpeg_data_url()
+        messages = [{"role":"user","content":[
+            {"type":"text","text":"Name the dominant color in the image. Reply with one English word."},
+            {"type":"image_url","image_url":{"url":probe_img}}]}]
+        try:
+            await self._request(client,model,messages,chat_id,validate=self._validate_color_probe,
+                                purpose="recovery" if recovery else "probe")
+        except AIBudgetExceeded:
+            return False, "本群 AI 预算不足，跳过识图探测（全局能力不变）"
+        except Exception as exc:
+            unsupported = isinstance(exc,ProbeColorMismatch) or getattr(exc,"status_code",None) in {400,415,422}
+            detail = ("识图探针被拒绝或颜色验证失败；暂按纯文字" if unsupported
+                      else "识图探测暂时故障；保留此前已证实能力，恢复后复测")
+            detail += f"（{format_safe_llm_error(exc)}）"
+            if current():
+                self._vision_outcome("rejected" if unsupported else "transient",detail,recovery=recovery)
+            return False, detail
+        if current():
+            detail = f"模型 {model} 支持多模态识图，群内识图策略允许时可用于图片/贴纸/二维码广告审核"
+            self._vision_outcome("ready",detail)
+            return True, detail
+        return False, "AI 设置已变更，自检结果已丢弃"
 
     async def probe_capabilities(self, *, chat_id: int | None = None) -> ProbeReport:
-        """Auto-probe text connectivity & multimodal vision support at startup or on demand."""
-        client = self.client
-        model = self.model
+        """Manual/startup probe. Interrupted transport isn't a proof of no vision."""
+        client, model, epoch = self.client, self.model, self._probe_epoch
         if not self.is_configured or client is None:
             self.text_ready = False
             self.vision_supported = False
-            if self.config_warning:
-                self.vision_note = self.config_warning
-                return ProbeReport(
-                    text_ok=False,
-                    vision_supported=False,
-                    text_detail=self.config_warning,
-                    vision_detail=self.config_warning,
-                )
-            self.vision_note = "未配置 AI_API_KEY，当前以「纯本地基础防护模式」运行（可在私聊 /start 点按钮配置）"
-            return ProbeReport(
-                text_ok=False,
-                vision_supported=False,
-                text_detail="未配置 AI_API_KEY，已启用纯本地基础防护引擎",
-                vision_detail=self.vision_note,
-            )
-
-        text_ok = False
-        text_detail = ""
-        try:
-            resp, _ = await self._request(client, model,
-                [{"role":"user","content":'Return only JSON: {"state":0,"spam_score":10}'}],chat_id)
-            content = (resp.choices[0].message.content or "").strip() if resp.choices else ""
-            if parse_verdict_json(content)[:2] != (False, 10):
-                raise ValueError("模型未按要求返回测试结果")
-            data = json.loads(content[content.find("{"):content.rfind("}") + 1])
-            if type(data.get("state")) is not int or data["state"] != 0 or data.get("spam_score") != 10:
-                raise ValueError("模型未按要求返回测试结果")
-            text_ok = True
-            text_detail = "连接正常，审核 JSON 解析通过"
-        except AIBudgetExceeded:
-            return ProbeReport(False, False, "本群 AI 预算不足，跳过自检（全局状态不变）",
-                               "本群 AI 预算不足，跳过自检")
-        except Exception as exc:
-            text_ok = False
-            text_detail = f"文本模型测试失败: {format_safe_llm_error(exc)}"
-
-        vision_ok = False
-        vision_detail = ""
-        if not text_ok:
-            vision_detail = "跳过识图探测（文本接口未连通）"
-        else:
-            probe_img = _make_probe_jpeg_data_url()
+            note = self.config_warning or "未配置 AI_API_KEY，当前以纯本地基础防护模式运行"
+            self.vision_note = note
+            return ProbeReport(False,False,note,note)
+        def current():
+            return self.client is client and self.model == model and self._probe_epoch == epoch
+        if self._probe_lock.locked():
+            return ProbeReport(False,False,"已有自检进行中","已有自检进行中，状态不变")
+        async with self._probe_lock:
             try:
-                resp, _ = await self._request(client, model, [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": "Name the dominant color in the image. Reply with one English word."},
-                                {"type": "image_url", "image_url": {"url": probe_img}},
-                            ],
-                        }
-                    ], chat_id)
-                color = (resp.choices[0].message.content or "").strip() if resp.choices else ""
-                if color.casefold().strip(" .!。") not in {"orange", "橙色", "橘色"}:
-                    raise ValueError("图片颜色校验未通过")
-                vision_ok = True
-                vision_detail = f"模型 {model} 支持多模态识图，群内识图策略允许时可用于图片/贴纸/二维码广告审核"
+                await self._request(client,model,[{"role":"user","content":'Return only JSON: {"state":0,"spam_score":10}'}],
+                                    chat_id,validate=self._validate_text_probe,purpose="probe")
             except AIBudgetExceeded:
-                return ProbeReport(True, False, text_detail, "本群 AI 预算不足，跳过识图探测（全局状态不变）")
+                return ProbeReport(False, False, "本群 AI 预算不足，跳过自检（全局状态不变）",
+                                   "本群 AI 预算不足，跳过自检")
             except Exception as exc:
-                vision_ok = False
-                err_short = format_safe_llm_error(exc)
-                vision_detail = (
-                    f"模型 {model} 图片自检未通过（{err_short}），"
-                    "此模型暂使用纯文本模式（其他独立防护不受影响）"
-                )
+                detail = f"文本模型测试失败: {format_safe_llm_error(exc)}"
+                if current():
+                    self.text_ready = False
+                    # If a previous definitive vision rejection is known, a text
+                    # outage alone does not reverse that evidence.
+                    if self._vision_state != "rejected":
+                        self._vision_outcome("transient","文本接口暂时故障，未重新验证识图")
+                return ProbeReport(False,False,detail,"文本未连通，未执行识图自检；保留此前能力")
+            if not current():
+                return ProbeReport(False,False,"AI 设置已变更","自检结果已丢弃")
+            # A group whose second probe request is denied must not overwrite
+            # the last known text or vision capabilities (partial probe).
+            ok, detail = await self._probe_vision(client,model,chat_id,current=current)
+            if current() and not detail.startswith("本群 AI 预算不足"):
+                self.text_ready = True
+            return ProbeReport(True,ok,"连接正常，审核 JSON 解析通过",detail)
 
-        # Only write back probe results if config wasn't replaced concurrently
-        if self.client is client and self.model == model:
-            self.text_ready = text_ok
-            self.vision_supported = vision_ok
-            self.vision_note = vision_detail
-        return ProbeReport(
-            text_ok=text_ok,
-            vision_supported=vision_ok,
-            text_detail=text_detail,
-            vision_detail=vision_detail,
-        )
+    async def _maybe_recover_vision(self, backend, *, chat_id, allow_vision, current):
+        if (not allow_vision or chat_id is None or backend._vision_state != "transient"
+                or time.monotonic() < backend._recovery_due or backend._probe_lock.locked() or not current()):
+            return
+        # Never charge a group which revoked permission while the verdict was
+        # running. Only the synthetic image is sent; the actual verdict is final.
+        try:
+            self._assert_vision_permission(chat_id)
+        except AIReviewPolicyChanged:
+            return
+        client, model, epoch = backend.client, backend.model, backend._probe_epoch
+        async with backend._probe_lock:
+            if not current() or backend._vision_state != "transient" or time.monotonic() < backend._recovery_due:
+                return
+            backend._recovery_due = time.monotonic()+300
+            backend._save_capability()  # survive process restart without a probe storm
+            def same():
+                return current() and backend.client is client and backend.model == model and backend._probe_epoch == epoch
+            # Parent's store is used for both actual review and backup probe;
+            # set_backup/GuardEngine maintain this binding.
+            await backend._probe_vision(client,model,chat_id,recovery=True,current=same)
+
 
     async def classify(
         self, *, summary_text: str, group_topic: str = "",
@@ -562,11 +693,20 @@ class UniversalAIClient:
                         if self.client is primary:
                             self._primary_until = 0.0
                             self.last_route = "primary"
+                            self.text_ready = True
+                            await self._maybe_recover_vision(self,chat_id=chat_id,allow_vision=allow_vision,
+                                                             current=lambda: self.client is primary)
+                        if self.client is not primary:
+                            raise AIReviewPolicyChanged("审核期间主模型配置已变更")
+                        if result.used_vision:
+                            self._assert_vision_permission(chat_id)
                         return result
                     except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged):
                         # Contradictions must go to human review, never switch models or carrier.
                         raise
                     except Exception as exc:
+                        if self.client is primary:
+                            self.text_ready = False
                         if not backup or not self.backup_enabled or self.backup is not backup or self.client is not primary:
                             raise
                         self._primary_until = time.monotonic() + self._cooldown(exc)
@@ -577,13 +717,24 @@ class UniversalAIClient:
                     raise RuntimeError("备用模型暂不可用（冷却中）")
                 try:
                     result = await self._classify_backend(
-                        backup, full_user_text, image_data_url, allow_vision, chat_id, retries=0)
-                    self.last_route = "backup"
+                        backup, full_user_text, image_data_url, allow_vision, chat_id, retries=0,
+                        is_retry=use_primary)
+                    if self.backup is backup and self.backup_enabled and self.client is primary:
+                        self.last_route = "backup"
+                        backup.text_ready = True
+                        await self._maybe_recover_vision(backup,chat_id=chat_id,allow_vision=allow_vision,
+                            current=lambda: self.backup is backup and self.backup_enabled and self.client is primary)
+                    if self.backup is not backup or not self.backup_enabled or self.client is not primary:
+                        raise AIReviewPolicyChanged("审核期间主备模型配置已变更")
+                    if result.used_vision:
+                        self._assert_vision_permission(chat_id)
                     return result
                 except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged):
                     raise
                 except Exception as exc:
-                    self._backup_until = time.monotonic() + self._cooldown(exc)
+                    if self.backup is backup and self.backup_enabled and self.client is primary:
+                        backup.text_ready = False
+                        self._backup_until = time.monotonic() + self._cooldown(exc)
                     raise
             finally:
                 if primary_probe:
@@ -605,10 +756,11 @@ class UniversalAIClient:
                 raise AIReviewPolicyChanged("本群识图授权已关闭；停止本次带图审核")
 
     async def _classify_backend(self, backend, full_user_text, image_data_url, allow_vision,
-                                chat_id, *, retries):
+                                chat_id, *, retries, is_retry=False):
         if image_data_url and allow_vision:
             self._assert_vision_permission(chat_id)
-        use_vision = bool(image_data_url and allow_vision and backend.vision_supported)
+        expected_client = backend.client
+        use_vision = bool(image_data_url and allow_vision and backend.vision_can_attempt)
         def payload(vision):
             transport = ("【本次实际发送】：包含图像附件。"
                          if vision else "【本次实际发送】：仅文字，无图像附件。")
@@ -620,11 +772,19 @@ class UniversalAIClient:
 
         try:
             decision, usage = await self._call_with_retry(payload(use_vision), retries=retries,
-                                                          backend=backend, chat_id=chat_id)
+                                                          backend=backend, chat_id=chat_id,initial_retry=is_retry)
         except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged):
             raise
         except Exception as exc:
             code = getattr(exc, "status_code", None)
+            if use_vision:
+                # A real arbitrary image can be invalid; only a fixed synthetic
+                # probe may definitively downgrade capability. Schedule recovery
+                # once a subsequent real request succeeds, with backoff.
+                still_current = backend.client is expected_client and (backend is self or
+                    (self.backup is backend and self.backup_enabled))
+                if still_current and backend._vision_state != "transient":
+                    backend._vision_outcome("transient","实际带图请求暂时失败；待恢复复测")
             if not use_vision or code in {401,402,403,429}:
                 raise
             # With explicit standby enabled, a primary transport/outage error
@@ -635,7 +795,7 @@ class UniversalAIClient:
                            format_safe_llm_error(exc))
             use_vision = False
             decision, usage = await self._call_with_retry(payload(False), retries=0,
-                                                          backend=backend, chat_id=chat_id)
+                                                          backend=backend, chat_id=chat_id,initial_retry=True)
         label, score, reason = decision
         p_tok, c_tok, hit_tok = usage
         return SpamVerdict(label, score, reason, use_vision, p_tok, c_tok, hit_tok,
@@ -643,7 +803,7 @@ class UniversalAIClient:
 
     async def _call_with_retry(
         self, messages: list[dict[str, Any]], retries: int = 1, *, backend=None,
-        chat_id: int | None = None,
+        chat_id: int | None = None, initial_retry=False,
     ) -> tuple[tuple[bool, int, str], tuple[int, int, int]]:
         backend = backend or self
         client = backend.client
@@ -664,15 +824,18 @@ class UniversalAIClient:
                     raise RuntimeError("AI 设置已变更")
                 if includes_image:
                     self._assert_vision_permission(chat_id)
-                resp,usage = await self._request(client,model,messages,chat_id)
+                def validate(resp):
+                    content = (resp.choices[0].message.content or "") if resp.choices else ""
+                    return parse_verdict_json(content)
+                decision,usage = await self._request(client,model,messages,chat_id,validate=validate,
+                    route="primary" if backend is self else "backup",retry=initial_retry or bool(attempt))
                 if includes_image:
                     self._assert_vision_permission(chat_id)
                 if backend.client is not client or (
                     backend is not self and (self.backup is not backend or not self.backup_enabled)
                 ):
                     raise RuntimeError("AI 设置已变更")
-                content = (resp.choices[0].message.content or "") if resp.choices else ""
-                return parse_verdict_json(content), usage
+                return decision, usage
             except AIReviewPolicyChanged:
                 raise
             except AIContradiction as exc:

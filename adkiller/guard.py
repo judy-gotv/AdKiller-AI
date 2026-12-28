@@ -493,6 +493,8 @@ class GuardEngine:
 
         # Load Owner-saved in-bot AI config override (unless server .env AI settings changed more recently)
         self._load_persisted_ai_config()
+        if isinstance(self.llm, UniversalAIClient):
+            self.llm.bind_capability_store(self.storage, "primary")
         self._load_backup_config()
 
         # Bounded in-memory caches & per-member indices (all TTL-pruned & capacity-capped)
@@ -642,6 +644,8 @@ class GuardEngine:
         client = UniversalAIClient(values["api_key"], values["base_url"], values["model"],
                                    timeout=self.cfg.ai_timeout_seconds, concurrency=1)
         client.vision_supported = values["vision"] == "1"
+        client.usage_store = self.ai_usage
+        client.bind_capability_store(self.storage, "backup")
         return client
 
     def _load_backup_config(self):
@@ -696,6 +700,9 @@ class GuardEngine:
             vals[field] = value
             if field != "enabled":
                 vals["enabled"] = vals["vision"] = "0"
+                # Changing a backup endpoint/key/model invalidates proof even
+                # if a later edit returns to the old value.
+                self.storage.delete_meta("ai_backup_capability")
             backup = self._make_backup_client(vals)
             self.storage.set_meta_many({"ai_backup_"+k: v for k,v in vals.items()})
             await self.llm.set_backup(backup, vals["enabled"] == "1")
@@ -707,7 +714,7 @@ class GuardEngine:
             if not backup or not backup.is_configured:
                 raise ValueError("备用接口尚未完整配置")
             result = await backup.probe_capabilities()
-            self.storage.set_meta("ai_backup_vision", "1" if result.vision_supported else "0")
+            self.storage.set_meta("ai_backup_vision", "1" if backup.vision_supported else "0")
             return result
 
     async def update_ai_config(

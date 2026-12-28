@@ -219,6 +219,8 @@ def build_stats_view(
                 lines.append(f"  👤 {str(r['display_name'])[:22]} — {str(r['reason'])[:45]}")
                 if r.get("preview"):
                     lines.append(f"  💬 {str(r['preview'])[:60]}")
+    elif view in ("providers_day", "providers_week"):
+        lines.append(engine.ai_usage.provider_report(days=7 if view=="providers_week" else 1))
     elif view == "ai":
         ai_rows = engine.storage.get_recent_ai_reports(limit=8)
         hit_rate = (
@@ -299,6 +301,8 @@ def build_stats_view(
                     callback_data="stats:ai",
                 ),
             ],
+            [InlineKeyboardButton("主备用量 今日", callback_data="stats:providers_day"),
+             InlineKeyboardButton("主备用量 7日", callback_data="stats:providers_week")],
             [InlineKeyboardButton("⬅️ 返回主菜单", callback_data="stats:back")],
         ]
     )
@@ -415,10 +419,11 @@ def build_backup_view(engine: GuardEngine, *, notice=""):
         f"备用模型：{vals['model'] or '未填写'}",
         f"备用密钥：{'已配置' if vals['api_key'] else '未填写'}",
         f"主备识图：{engine.llm.vision_status()}",
-        f"备用最近自检：{'支持识图' if vals['vision']=='1' else '未验证／可能纯文本'}",
+        f"备用最近能力：{engine.llm.backup.capability_label() if engine.llm.backup else '未配置'}",
         "",
         "默认关闭。开启后，主模型故障时允许将待审核内容、必要图片发送至所配置的备用服务，可能产生额外 API 费用。修改任一字段会先关闭接管。",
         "连续失败后冷却，恢复时使用一条真实审核探测主模型；矛盾裁决不切换模型。",
+        "识图自检暂时故障不会抹掉已验证能力；下一次正常群审核后按冷却限额复测合成图（计入本群额度）。",
     ]
     if notice:
         lines.extend(["", notice])
@@ -457,6 +462,8 @@ def build_budget_view(engine: GuardEngine, gs: GroupSettings, *, notice=""):
         [InlineKeyboardButton("设置每日请求上限",callback_data=f"cfg:budget_req:{cid}")],
         [InlineKeyboardButton("设置每日 Token 上限",callback_data=f"cfg:budget_tok:{cid}")],
         [InlineKeyboardButton("查看近期人工检查记录（私聊）",callback_data=f"cfg:budget_reviews:{cid}")],
+        [InlineKeyboardButton("本群主备用量 今日",callback_data=f"cfg:providers_day:{cid}"),
+         InlineKeyboardButton("本群主备用量 7日",callback_data=f"cfg:providers_week:{cid}")],
         [InlineKeyboardButton("刷新",callback_data=f"cfg:budget_menu:{cid}"),
          InlineKeyboardButton("返回",callback_data=f"cfg:open:{cid}")],
     ]
@@ -2217,7 +2224,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if sub == "back":
             await query.answer()
             text, markup = build_start_dashboard(engine, user.id, bot_username=bot_uname)
-        elif sub in ("overview", "kills", "suspects", "ai"):
+        elif sub in ("overview", "kills", "suspects", "ai", "providers_day", "providers_week"):
             await query.answer("已刷新")
             text, markup = build_stats_view(engine, view=sub)
         else:
@@ -2454,7 +2461,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if action == "open":
         engine.clear_admin_input_state(panel_chat_id, user.id)
         toast = "已打开面板"
-    elif action in ("budget_menu", "budget_cancel", "budget_req", "budget_tok", "budget_reviews"):
+    elif action in ("budget_menu", "budget_cancel", "budget_req", "budget_tok", "budget_reviews",
+                    "providers_day", "providers_week"):
+        if action in ("providers_day", "providers_week"):
+            try:
+                await context.bot.send_message(user.id, f"群 {gs.chat_title or cid}\n" +
+                    engine.ai_usage.provider_report(cid,days=7 if action=="providers_week" else 1))
+            except TelegramError:
+                await query.answer("请先私聊机器人 /start",show_alert=True)
+                return
+            await query.answer("已发送本群分项用量到私聊")
+            return
         if action == "budget_reviews":
             records = engine.ai_usage.recent_reviews(cid)
             lines = [f"📋 群 {gs.chat_title or cid} · 近期 AI 人工检查记录",
