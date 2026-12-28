@@ -17,6 +17,7 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from .group_migration import group_held
+from .module_roles import module_allowed
 
 logger = logging.getLogger(__name__)
 RETENTION = 7 * 86400
@@ -254,7 +255,8 @@ async def cmd_whyspam(update, context):
     cid = msg.chat.id
     if group_held(engine,cid) or not engine.storage.has_group(cid) or not engine.is_group_allowed(cid):
         return
-    if not await engine.check_admin_perm(context.bot,cid,who.id,require_restrict=True,fresh=True):
+    if (not await engine.check_admin_perm(context.bot,cid,who.id,require_restrict=True,fresh=True)
+            or not await module_allowed(engine,context.bot,cid,who.id,"review",require_restrict=True)):
         return
     engine.mark_command_handled(cid,msg.message_id)
     target = getattr(msg,"reply_to_message",None)
@@ -267,7 +269,8 @@ async def cmd_whyspam(update, context):
         else:
             result = "本群漏杀原因记录未开启，请在 /config → 漏杀原因查询开启；无法补查之前的记录。"
         # Query private information only after a fresh rights check.
-        if not await engine.check_admin_perm(context.bot,cid,who.id,require_restrict=True,fresh=True):
+        if (not await engine.check_admin_perm(context.bot,cid,who.id,require_restrict=True,fresh=True)
+            or not await module_allowed(engine,context.bot,cid,who.id,"review",require_restrict=True)):
             return
         await context.bot.send_message(who.id,result)
     except TelegramError:

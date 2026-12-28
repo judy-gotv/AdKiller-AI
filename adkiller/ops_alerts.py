@@ -175,6 +175,9 @@ class OperationalAlerts:
                 if not (member.status=="creator" or (member.status=="administrator"
                          and getattr(member,"can_restrict_members",False))):
                     return
+                from .module_roles import module_allowed
+                if not await module_allowed(self.engine,bot,cid,uid,"config",member=member,require_restrict=True):
+                    return
                 if not self._scope(cid) or self.engine.get_group_settings(cid).log_chat_id!=uid or not self.engine.storage.moderation.enabled(cid,"dm_log"):
                     return
             elif not self.engine.is_owner(uid):

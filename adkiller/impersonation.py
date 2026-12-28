@@ -20,6 +20,7 @@ from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
 from .group_migration import group_held
+from .module_roles import module_allowed
 
 # Deliberately narrow common Latin/Cyrillic/Greek lookalikes. This is a
 # conservative heuristic, NOT complete Unicode spoof detection.
@@ -285,7 +286,8 @@ class ImpersonationWatch:
             receiver = None
         if not self._current(cid, uid, route, trial):
             return
-        if receiver is None or not _eligible(receiver, route.recipient):
+        if (receiver is None or not _eligible(receiver, route.recipient)
+                or not await module_allowed(self.engine,bot,cid,route.recipient,"review",member=receiver,require_restrict=True)):
             self._claim(cid,uid,reference,msg.message_id,reason,trial,"recipient_unavailable",now)
             return
         # Claim BEFORE a possible network send; interrupted sends stay uncertain
@@ -369,7 +371,8 @@ async def handle_panel(engine, bot, query, action, cid):
         member = await bot.get_chat_member(cid, uid)
     except TelegramError:
         member = None
-    if member is None or not _eligible(member, uid):
+    if (member is None or not _eligible(member, uid)
+            or not await module_allowed(engine,bot,cid,uid,"review",member=member,require_restrict=True)):
         await query.answer("仅本群有封禁权限的现任真人管理员可设置。", show_alert=True)
         return
     if group_held(engine,cid) or not engine.storage.has_group(cid) or not engine.is_group_allowed(cid):

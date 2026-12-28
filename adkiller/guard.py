@@ -3523,11 +3523,21 @@ class GuardEngine:
             return (cache_revision is None or self.audit_cache_revision(chat.id) == cache_revision) and self.automatic_enforcement_allowed(chat.id) and (
                 not exact_sample or self.storage.moderation.enabled(chat.id, "sample_enforcement")
             )
+        async def requester_may_act():
+            if exact_sample and retry_requester:
+                from .module_roles import module_allowed
+                if not await module_allowed(self,bot,chat.id,retry_requester,"review",
+                                            require_delete=True,require_restrict=True):
+                    return False
+            return may_act()
+
         if cache_revision is not None and self.audit_cache_revision(chat.id) != cache_revision:
             return "审核配置已变化，旧裁决已停止处置"
         if exact_sample and (not gs.enabled or not self.storage.moderation.enabled(chat.id, "sample_enforcement")):
             return "本群样本查杀已关闭或暂停，未处置"
-        live_now = may_act()
+        live_now = await requester_may_act()
+        if exact_sample and not live_now and not gs.dry_run:
+            return "管理员模块权限、审核设置或原消息状态已变化，未执行处置"
         shadow = gs.dry_run or not live_now
         tier_cfg = self.mod_v22.settings(chat.id) if pilot_moderation(self, chat.id) else {}
         retry_proof = RetryProof(
@@ -3628,7 +3638,7 @@ class GuardEngine:
         ban_ok = False
         mute_ok = False
         if action == "warn":
-            if not may_act():
+            if not await requester_may_act():
                 return "本群已暂停，未发送提醒"
             try:
                 note_tier("warning", "uncertain")
@@ -3674,7 +3684,7 @@ class GuardEngine:
             source_rate_failed = False
             source_rate_uncertain = False
             for mid in (msg.message_id, *sorted(to_delete - {msg.message_id})):
-                if not may_act():
+                if not await requester_may_act():
                     break
                 if mid != msg.message_id and not self.storage.review_lifecycle.extra_current(self._active_review_token(),mid):
                     continue
@@ -3733,7 +3743,7 @@ class GuardEngine:
                         self.storage.inc_metric(chat.id, "deletes")
                     status_badge = ("⚖️ [频道马甲疑似灰区：已删当前消息，请复核是否封禁该频道]"
                                     if deleted_ok else "⚠️ [频道马甲疑似灰区：删消息未完成，请人工复核]")
-                elif user and may_act():
+                elif user and await requester_may_act():
                     try:
                         until = int(time.time() + mute_seconds)
                         note_tier("punishment", "uncertain")
@@ -3763,7 +3773,7 @@ class GuardEngine:
                                         if isinstance(exc, (RetryAfter, RateActionSkipped))
                                         else "⚠️ [禁言结果未确认]" if failure_status(exc)=="uncertain"
                                         else "⚠️ [禁言失败]") + (" 已删触发消息。" if deleted_ok else "")
-            elif action == "ban" and may_act():
+            elif action == "ban" and await requester_may_act():
                 try:
                     if is_channel_speaker and msg.sender_chat:
                         note_tier("punishment", "uncertain")
