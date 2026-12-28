@@ -38,6 +38,7 @@ from .llm import (
 from .ai_usage import AIUsageStore
 from .audit_cache import AuditCacheRevisions, CacheRevision
 from .moderation_v22 import ModerationV22, extract_image_signals, media_support, pilot_moderation
+from .media_evidence import MediaEvidence, perceptual_hashes, photo_supported, document_kind, scan_message_document, document_review_reason
 from .moderation_rate import ModerationRateLimiter, RateActionSkipped, RateActionUncertain, RetryProof, is_definite_rejection
 from .order import MessageOrder
 from .review_diagnosis import DiagnosisStore, current_decision
@@ -511,6 +512,7 @@ class GuardEngine:
         self.cas = CASChecker(api_key=getattr(cfg, "cas_api_key", ""))
         self.captcha = SimpleCaptchaManager(storage=storage, timeout_seconds=90)
         self.mod_v22 = ModerationV22(storage.conn)
+        self.media_evidence = MediaEvidence(storage.conn, storage.review_lifecycle)
         self.audit_cache = AuditCacheRevisions(storage.conn)
         self.moderation_rate = ModerationRateLimiter(storage.conn)
         self.impersonation = ImpersonationWatch(self)
@@ -2826,6 +2828,64 @@ class GuardEngine:
         scan_image = bool(xray.media_type and (
             (mod.get("ocr") and have_ocr) or (mod.get("qr") and have_qr)
         ))
+        # Optional local evidence runs independently of AI scope/consent. It can
+        # create a human-review candidate only; it never changes AI input,
+        # original score, fingerprint cache admission or enforcement decisions.
+        sim_scan = bool(mod.get("image_sim") and photo_supported(msg))
+        doc_scan = bool(mod.get("document_scan") and document_kind(msg))
+        if sim_scan or doc_scan:
+            try:
+                async with asyncio.timeout(25):
+                    async with self._image_readers:
+                        if sim_scan:
+                            local_data = await extract_image_data_url(context.bot, msg)
+                            hashes = await asyncio.to_thread(perceptual_hashes, local_data) if local_data else ()
+                            inspection = None
+                        else:
+                            inspection = await scan_message_document(context.bot, msg)
+                            hashes = ()
+            except (TimeoutError, OSError):
+                hashes, inspection = (), None
+            self._assert_review_current()
+            if await defer_stale({}):
+                return
+            if not gs.dry_run:
+                if sim_scan and hashes:
+                    match = self.media_evidence.match(cid, msg.message_id, cache_revision, hashes)
+                    if match:
+                        reason = f"与本群人工确认图片 #{match[0]} 特征相近（距离 {match[1]}）；仅复核"
+                        self.media_evidence.count(cid, "matches")
+                        self.media_evidence.record_hit(cid, msg.message_id, "image", reason)
+                        self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
+                            actor_id if is_channel_speaker else None, str(actor_id),
+                            "image_similarity_review", 0, reason, "", True)
+                        self._queue_review(msg, "image_similarity_review", reason)
+                if doc_scan:
+                    if inspection and inspection.available:
+                        self.media_evidence.count(cid, "documents")
+                        if inspection.limited:
+                            self.media_evidence.count(cid, "unavailable")
+                        reason = document_review_reason(inspection, gs.spam_score)
+                        if reason:
+                            self.media_evidence.count(cid, "findings")
+                            self.media_evidence.record_hit(cid, msg.message_id, "document", reason)
+                            self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
+                                actor_id if is_channel_speaker else None, str(actor_id),
+                                "document_evidence_review", 0, reason, "", True)
+                            self._queue_review(msg, "document_evidence_review", reason)
+                    else:
+                        self.media_evidence.count(cid, "unavailable")
+            else:
+                reason = ""
+                if sim_scan and hashes and self.media_evidence.match(cid, msg.message_id, cache_revision, hashes):
+                    reason = "试运行：图片特征匹配，仅拟复核"
+                elif doc_scan and inspection:
+                    reason = document_review_reason(inspection, gs.spam_score)
+                if reason:
+                    self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
+                        actor_id if is_channel_speaker else None, str(actor_id),
+                        "media_evidence_preview", 0, reason, "", True)
+
         if not review_message and not scan_image:
             self._decision_mark("layered_skip" if layered_member else "first_only")
             await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)

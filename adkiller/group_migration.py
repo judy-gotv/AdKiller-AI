@@ -39,7 +39,7 @@ MOVE_CHAT = {
     "ce_points_visibility", "shop_codes", "shop_orders", "shop_stock_alerts", "shop_jobs",
     "v22_raffle_publication", "v22_raffle_notices", "ops_templates", "ops_group_rollouts",
     "ai_budget_limits", "ai_attempt_daily", "ai_provider_attempt_daily",
-    "review_lifecycle_metrics", "tg_rate_metrics",
+    "review_lifecycle_metrics", "tg_rate_metrics", "media_evidence_totals",
 }
 MOVE_CHAT_ALT = {"mv22_settings", "mv22_samples", "mv22_sample_runs"}
 # Source-bound evidence, old moderation cards/penalty tokens and historical
@@ -51,6 +51,7 @@ KEEP_CHAT = {
     "review_session_history", "review_message_revision",
     "review_diagnosis_settings", "review_diagnoses",
     "impersonation_settings", "impersonation_alerts",
+    "media_ad_images", "media_evidence_hits",
 }
 KEEP_CHAT_ALT = {
     "mv22_raid", "mv22_joins", "mv22_shadow_raid", "mv22_shadow_joins",

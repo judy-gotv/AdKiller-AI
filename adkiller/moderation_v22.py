@@ -38,6 +38,8 @@ _CONFIG = {
     "ban_after": (3, 3, 10),
     "ocr": (0, 0, 1),
     "qr": (0, 0, 1),
+    "image_sim": (0, 0, 1),
+    "document_scan": (0, 0, 1),
 }
 _MEDIUM_CASES = {
     "ai_text", "ai_vision", "edited_ai", "basic_rules", "spam_cache",
@@ -391,6 +393,12 @@ def _home(engine, cid: int, bot, note: str = ""):
     active = pilot_moderation(engine, cid)
     remaining = max(0, int(engine.mod_v22.active_raid(cid, shadow=gs.dry_run) - time.time()))
     ocr_ok, qr_ok = media_support()
+    from .media_evidence import pdf_tools
+    pdf_ok, doc_qr_ok = pdf_tools()
+    media_status = engine.media_evidence.status(cid, engine.audit_cache_revision(cid))
+    recent_media = engine.media_evidence.recent(cid)
+    recent_text = "\n".join(f"#{r['mid']} · {r['reason']}" for r in recent_media) or "暂无"
+
 
     def b(label, action):
         return InlineKeyboardButton(label, callback_data=f"mv22:{cid}:{action}")
@@ -402,6 +410,9 @@ def _home(engine, cid: int, bot, note: str = ""):
         [b("明确高风险跳过提醒：" + ("开" if opts["high_risk_direct"] else "关"), "high_risk_direct")],
         [b(f"图片文字：{'开' if opts['ocr'] and active else '关'}", "ocr"),
          b(f"二维码：{'开' if opts['qr'] and active else '关'}", "qr")],
+        [b(f"图片相似度：{'开' if opts['image_sim'] and active else '关'}", "image_sim"),
+         b(f"PDF/TXT：{'开' if opts['document_scan'] and active else '关'}", "document_scan")],
+        [b("清空本群图片特征", "image_clearask")],
     ]
     if remaining:
         rows.append([b("提前结束本轮守护", "raid_clear")])
@@ -430,7 +441,16 @@ def _home(engine, cid: int, bot, note: str = ""):
         f"仅 AI 明确广告且原始风险分达到本群封禁阈值 {gs.spam_score} 分时按当前模式直接处置；"
         "灰区、画像/重复加权达到阈值但原始分不足的结果仍走阶梯。试运行、白名单和管理员保护不变。\n"
         f"本地识别工具：文字{'就绪' if ocr_ok else '未安装'} / 二维码{'就绪' if qr_ok else '未安装'}。"
-        "仅解析、可送已配置 AI 复核；不访问二维码链接。"
+        "仅解析、可送已配置 AI 复核；不访问二维码链接。\n"
+        f"相似图：有效特征 {media_status[0]} 张；匹配 {media_status[1]} 次。"
+        "管理员回复已确认的本群单张原广告图 /adimage 可保存特征；最多 64 张、7 天；规则变化或原消息失效后不用旧特征。仅人工复核。\n"
+        f"文档：UTF-8 TXT 就绪，PDF文字 {'就绪' if pdf_ok else '未安装工具'}，PDF二维码 {'就绪' if doc_qr_ok else '未安装工具'}；"
+        f"已扫描 {media_status[2]}，发现 {media_status[3]}，未完成/部分 {media_status[4]}。"
+        "最多 2 MiB、PDF 前3页；本地解析文字和二维码，仅人工复核，不把提取的文档内容发给 AI。\n"
+        f"最近48小时媒体复核提示（{len(recent_media)} 条）：\n{recent_text}\n"
+        "开放审核工作台试点的群可在工作台查看对应复核候选。"
+
+
     )
     return text + ("\n\n" + note if note else ""), InlineKeyboardMarkup(rows)
 
@@ -528,7 +548,7 @@ async def handle_panel(update, context) -> None:
         return
     await q.answer()
     note = ""
-    if action in {"raid", "escalation", "high_risk_direct", "ocr", "qr"}:
+    if action in {"raid", "escalation", "high_risk_direct", "ocr", "qr", "image_sim", "document_scan"}:
         new = 1 - store.settings(cid)[action]
         available = media_support()
         if new and ((action == "ocr" and not available[0]) or (action == "qr" and not available[1])):
@@ -537,6 +557,20 @@ async def handle_panel(update, context) -> None:
             store.set(cid, action, new)
             note = ("已保存：明确高风险广告跳过首次提醒" + ("开启。" if new else "关闭。")
                     if action == "high_risk_direct" else "已保存。")
+    elif action == "image_clearask":
+        try:
+            await q.edit_message_text("确认清除本群相似图特征？其他群与历史审核记录不受影响。",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("确认清除", callback_data=f"mv22:{cid}:image_clear"),
+                    InlineKeyboardButton("取消", callback_data=f"mv22:{cid}:home")]]))
+        except TelegramError:
+            pass
+        return
+    elif action == "image_clear":
+        cleared = engine.media_evidence.clear(cid)
+        # Bump group policy revision so a concurrent old /adimage confirmation cannot reseed.
+        engine.invalidate_audit_cache(cid)
+        note = f"已清除本群 {cleared} 张图像特征。"
     elif action == "raid_clear":
         store.clear_raid(cid)
         note = "本轮群守护已结束。"

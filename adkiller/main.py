@@ -50,6 +50,7 @@ from .panel import (
 )
 from .storage import Storage
 from .review_diagnosis import cmd_whyspam
+from .media_evidence import cmd_confirm_ad_image
 from .sample_enforcement import SampleActions, PATTERN as SAMPLE_PATTERN, cmd_checkspam, handle_sample_callback
 
 
@@ -131,6 +132,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("sban", "回复广告一键秒封并入黑库"),
                 BotCommand("whyspam", "回复消息查看漏杀原因（仅私聊结果）"),
                 BotCommand("checkspam", "回复原消息进行AI复查并按群策略查杀"),
+                BotCommand("adimage", "确认本群广告原图供相似图人工复核"),
                 BotCommand("spam", "管理员回复广告直接执行原有秒封"),
                 BotCommand("report", "回复可疑消息提交举报，不自动封人"),
                 BotCommand("community", "打开群规、资料、活动与贡献面板"),
@@ -307,6 +309,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     app.add_handler(CommandHandler("trust", cmd_trust), group=0)
     app.add_handler(CommandHandler("untrust", cmd_untrust), group=0)
     app.add_handler(CommandHandler("sban", cmd_sban), group=0)
+    app.add_handler(CommandHandler("adimage", cmd_confirm_ad_image, filters=filters.ChatType.GROUPS), group=0)
     app.add_handler(CommandHandler("checkspam", cmd_checkspam, filters=filters.ChatType.GROUPS), group=0)
     app.add_handler(CommandHandler("whyspam", cmd_whyspam, filters=filters.ChatType.GROUPS), group=0)
     app.add_handler(CommandHandler("spam", cmd_report_spam), group=0)

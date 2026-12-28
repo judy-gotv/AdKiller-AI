@@ -9,7 +9,7 @@ WORKDIR /app
 
 # Optional local OCR/QR are kept offline; these packages supply only the recognizers.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim zbar-tools \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim zbar-tools poppler-utils util-linux \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
