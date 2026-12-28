@@ -5,7 +5,7 @@ import time
 import unittest
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from telegram import (Chat, User, Message, Update, ChatMemberUpdated,
                       ChatMemberMember, ChatMemberLeft, ChatMemberAdministrator)
@@ -297,6 +297,21 @@ class ReviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assert_no_penalty()
         self.bot.delete_message.assert_not_awaited()
         self.assertEqual(self.row()["first_review_status"],"interrupted")
+
+    async def test_capacity_eviction_retains_bounded_redelivery_fence(self):
+        self.gs.first_message_only=False
+        self.db.save_group(self.gs)
+        original=self.update(200,1,10)
+        with patch("adkiller.review_lifecycle.MAX_REVISIONS",3):
+            await self.submit(original)
+            await self.submit(self.update(201,2,11))
+            await self.submit(self.update(202,3,12))
+            await self.submit(self.update(203,4,13))
+            self.assertIsNone(self.eng.capture_review_token(original.message))
+            await self.submit(original)
+        self.assertEqual(self.api.await_count,4)
+        self.assertLessEqual(self.db.conn.execute("SELECT COUNT(*) FROM review_message_revision").fetchone()[0],3)
+        self.assert_no_penalty()
 
     async def test_ingress_marks_edit_even_while_original_group0_is_blocked(self):
         entered,release=asyncio.Event(),asyncio.Event()

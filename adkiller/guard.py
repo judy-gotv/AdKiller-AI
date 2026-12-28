@@ -16,7 +16,7 @@ from typing import Any, Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, Update
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
-from telegram.ext import ContextTypes
+from telegram.ext import ContextTypes, filters
 
 from .appeals import eligible, link as appeal_link, record_ban
 from .branding import DEFAULT_AVATAR_PATH
@@ -593,9 +593,11 @@ class GuardEngine:
 
     def _observe_review_update(self, update):
         lifecycle = self.storage.review_lifecycle
+        migrations = getattr(self,"group_migrations",None)
         event = getattr(update, "chat_member", None)
         if (event and event.chat and event.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
-                and self.is_group_allowed(event.chat.id)):
+                and self.is_group_allowed(event.chat.id)
+                and not (migrations and migrations.held(event.chat.id))):
             result = lifecycle.observe_membership(event, getattr(update, "update_id", None))
             if result is not None:
                 accepted, new_session = result
@@ -614,10 +616,11 @@ class GuardEngine:
         msg = edited or getattr(update,"message",None)
         # Migration service messages are handled separately; creating metadata
         # on the destination before its migration preview can cause false conflicts.
-        if msg and (getattr(msg,"migrate_to_chat_id",None) or getattr(msg,"migrate_from_chat_id",None)):
+        if msg and (getattr(msg,"migrate_to_chat_id",None) or getattr(msg,"migrate_from_chat_id",None)
+                    or (isinstance(update,Update) and filters.StatusUpdate.ALL.check_update(update))):
             return None
         if (msg and msg.chat and msg.chat.type in (ChatType.GROUP,ChatType.SUPERGROUP)
-                and self.is_group_allowed(msg.chat.id)):
+                and self.is_group_allowed(msg.chat.id) and not (migrations and migrations.held(msg.chat.id))):
             obs = lifecycle.observe_message(msg, bool(edited), getattr(update,"update_id",None))
             if obs and obs.accepted and edited:
                 # Earlier text/IDs in volatile context are no longer evidence.

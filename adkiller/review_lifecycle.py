@@ -95,12 +95,18 @@ class ReviewLifecycle:
             CREATE TABLE IF NOT EXISTS review_lifecycle_metrics (
                 chat_id INTEGER PRIMARY KEY, session_resets INTEGER NOT NULL DEFAULT 0,
                 stale_updates INTEGER NOT NULL DEFAULT 0,
-                superseded_reviews INTEGER NOT NULL DEFAULT 0
+                superseded_reviews INTEGER NOT NULL DEFAULT 0,
+                evicted_update_id INTEGER NOT NULL DEFAULT -1,
+                evicted_at REAL NOT NULL DEFAULT 0
             );
         """)
         columns = {r[1] for r in self.conn.execute("PRAGMA table_info(review_message_revision)")}
         if "membership_state" not in columns:
             self.conn.execute("ALTER TABLE review_message_revision ADD COLUMN membership_state TEXT NOT NULL DEFAULT ''")
+        metric_columns = {r[1] for r in self.conn.execute("PRAGMA table_info(review_lifecycle_metrics)")}
+        for name, field_type in (("evicted_update_id", "INTEGER NOT NULL DEFAULT -1"),("evicted_at","REAL NOT NULL DEFAULT 0")):
+            if name not in metric_columns:
+                self.conn.execute(f"ALTER TABLE review_lifecycle_metrics ADD COLUMN {name} {field_type}")
         self._revision_count = self.conn.execute("SELECT COUNT(*) FROM review_message_revision").fetchone()[0]
         self.conn.commit()
 
@@ -243,10 +249,26 @@ class ReviewLifecycle:
             return
         self._prune_at = now
         self.conn.execute("DELETE FROM review_message_revision WHERE observed_at<?", (now - REVIEW_RETENTION,))
+        keep = int(MAX_REVISIONS * 0.9) if self._revision_count >= MAX_REVISIONS else MAX_REVISIONS-1
+        # An evicted revision may be redelivered before the normal TTL. Retain
+        # only a bounded per-group rejection floor, expiring after the same
+        # period (Telegram can restart update IDs after a week of inactivity).
+        evicted = self.conn.execute("""
+            SELECT chat_id,MAX(update_id) FROM (
+                SELECT chat_id,update_id FROM review_message_revision
+                ORDER BY observed_at DESC,rowid DESC LIMIT -1 OFFSET ?
+            ) GROUP BY chat_id
+            """, (keep,)).fetchall()
+        for cid, update_id in evicted:
+            self.conn.execute("INSERT OR IGNORE INTO review_lifecycle_metrics(chat_id) VALUES(?)",(cid,))
+            self.conn.execute("""
+                UPDATE review_lifecycle_metrics SET evicted_update_id=CASE WHEN evicted_at<? THEN ?
+                     ELSE MAX(evicted_update_id,?) END,evicted_at=? WHERE chat_id=?
+                """,(now-REVIEW_RETENTION,update_id,update_id,now,cid))
         self.conn.execute("""
             DELETE FROM review_message_revision WHERE rowid IN
             (SELECT rowid FROM review_message_revision ORDER BY observed_at DESC,rowid DESC LIMIT -1 OFFSET ?)
-            """, (int(MAX_REVISIONS * 0.9) if self._revision_count >= MAX_REVISIONS else MAX_REVISIONS-1,))
+            """, (keep,))
         self._revision_count = self.conn.execute("SELECT COUNT(*) FROM review_message_revision").fetchone()[0]
 
     def observe_message(self, msg, edited, update_id) -> ReviewObservation | None:
@@ -271,6 +293,13 @@ class ReviewLifecycle:
             prior = self.conn.execute(
                 "SELECT * FROM review_message_revision WHERE chat_id=? AND message_id=?", (cid, mid)
             ).fetchone()
+            if prior is None:
+                floor = self.conn.execute(
+                    "SELECT evicted_update_id,evicted_at FROM review_lifecycle_metrics WHERE chat_id=?", (cid,)
+                ).fetchone()
+                if floor and floor[1] >= now - REVIEW_RETENTION and update_id <= floor[0]:
+                    self._count(cid,"stale_updates")
+                    return ReviewObservation("message",cid,mid,False)
             if prior:
                 old = (prior["edited"], prior["edit_at"], prior["update_id"])
                 new = (int(edited), edit_at, update_id)
