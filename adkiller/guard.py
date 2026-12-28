@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, Update
 from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from .appeals import eligible, link as appeal_link, record_ban
@@ -2798,6 +2798,7 @@ class GuardEngine:
         profile: dict[str, Any],
         extra_msg_ids: Optional[list[int]] = None,
         exact_sample: bool = False,
+        sample_progress: Any = None,
     ) -> Optional[str]:
         chat = msg.chat
         user = msg.from_user
@@ -2836,6 +2837,24 @@ class GuardEngine:
         if user and not is_channel_speaker:
             action = self.mod_v22.tier(chat.id, actor_id, msg.message_id, trigger_type,
                                        action, tier_cfg, dry=shadow, now=now)
+        def note_sample(**values):
+            # Record each mutation boundary before/after the actual Telegram call.
+            # Before a call the outcome is uncertain; only a confirmed return is success.
+            if exact_sample and sample_progress:
+                sample_progress(**values)
+        def failure_status(exc):
+            return "failed" if isinstance(exc, (BadRequest, Forbidden)) else "uncertain"
+        def failure_detail(operation, exc):
+            # Never put Telegram exception bodies (which may echo private
+            # message data or credentials) in the persistent receipt.
+            if isinstance(exc, Forbidden):
+                detail = "Telegram 拒绝访问或权限不足"
+            elif isinstance(exc, BadRequest):
+                detail = "Telegram 未接受操作（消息状态变化或请求未成功）"
+            else:
+                detail = "Telegram 请求异常，结果待人工确认"
+            return f"{operation}：{detail}"
+        note_sample(action=action,reason=reason[:500])
         if action == "skip":
             return "该消息已有阶梯处罚记录，未重复执行"
         mute_seconds = 60 * tier_cfg.get("mute_minutes", 30) if tier_cfg.get("escalation") and trigger_type != "malware_file" else 86400
@@ -2877,13 +2896,19 @@ class GuardEngine:
             if exact_sample and not may_act():
                 return "本群已暂停，未发送提醒"
             try:
-                await bot.send_message(
+                note_sample(warned="uncertain")
+                warned = await bot.send_message(
                     chat.id,
                     f"🛡 {display_name}，这条消息可能含推广内容，请检查本群规则。此轮只提醒，不删除或封禁。",
                     reply_to_message_id=msg.message_id,
                 )
-                status_badge = "🟡 [阶梯式处罚：已提醒，未删消息]"
-            except TelegramError:
+                note_sample(warned="confirmed" if warned else "failed")
+                if not warned:
+                    note_sample(error="提醒：Telegram 未确认发送成功")
+                status_badge = ("🟡 [阶梯式处罚：已提醒，未删消息]" if warned or not exact_sample
+                                else "⚠️ [发送阶梯提醒未成功，未出手处罚]")
+            except TelegramError as exc:
+                note_sample(warned=failure_status(exc),error=failure_detail("提醒",exc))
                 status_badge = "⚠️ [发送阶梯提醒失败，未出手处罚]"
         else:
             to_delete = {msg.message_id}
@@ -2900,13 +2925,18 @@ class GuardEngine:
                 if not may_act():
                     break
                 try:
-                    if await bot.delete_message(chat.id, mid):
+                    note_sample(deleted="uncertain")
+                    deleted = await bot.delete_message(chat.id, mid)
+                    note_sample(deleted="confirmed" if deleted else "failed")
+                    if not deleted:
+                        note_sample(error="删除：Telegram 返回未成功")
+                    if deleted:
                         if mid == msg.message_id:
                             deleted_ok = True
                         if wb := getattr(self.storage, "workbench", None):
                             wb.clear_message(chat.id, mid)
-                except TelegramError:
-                    pass
+                except TelegramError as exc:
+                    note_sample(deleted=failure_status(exc),error=failure_detail("删除",exc))
 
             if exact_sample and not deleted_ok:
                 # An absent/edited/deletion-denied source must never lead to a ban
@@ -2927,26 +2957,34 @@ class GuardEngine:
                 elif user and may_act():
                     try:
                         until = int(time.time() + mute_seconds)
+                        note_sample(muted="uncertain")
                         restricted = await bot.restrict_chat_member(chat.id, user.id, permissions=MUTE_PERMS, until_date=until)
+                        note_sample(muted="confirmed" if restricted else "failed")
                         if exact_sample and not restricted:
-                            raise TelegramError("限制成员未确认成功")
+                            raise BadRequest("限制成员未确认成功")
                         self.storage.inc_metric(chat.id, "mutes")
                         self._record_penalty(chat.id, user.id, "mute", until, reason)
                         mute_ok = True
                         status_badge = (f"⚖️ [疑似灰区：禁言 {mute_seconds // 60} 分钟，请复核]"
                                         + (" 已删触发消息。" if deleted_ok else " 未删触发消息。"))
-                    except TelegramError:
-                        status_badge = "⚠️ [禁言失败]" + (" 已删触发消息。" if deleted_ok else "")
+                    except TelegramError as exc:
+                        note_sample(muted=failure_status(exc),error=failure_detail("禁言",exc))
+                        status_badge = ("⚠️ [禁言结果未确认]" if exact_sample and failure_status(exc)=="uncertain"
+                                        else "⚠️ [禁言失败]") + (" 已删触发消息。" if deleted_ok else "")
             elif action == "ban" and may_act():
                 try:
                     if is_channel_speaker and msg.sender_chat:
+                        note_sample(banned="uncertain")
                         banned = await bot.ban_chat_sender_chat(chat.id, msg.sender_chat.id)
+                        note_sample(banned="confirmed" if banned else "failed")
                         if exact_sample and not banned:
-                            raise TelegramError("封禁频道未确认成功")
+                            raise BadRequest("封禁频道未确认成功")
                     elif user:
+                        note_sample(banned="uncertain")
                         banned = await bot.ban_chat_member(chat.id, user.id, revoke_messages=True)
+                        note_sample(banned="confirmed" if banned else "failed")
                         if exact_sample and not banned:
-                            raise TelegramError("封禁成员未确认成功")
+                            raise BadRequest("封禁成员未确认成功")
                         self._record_penalty(chat.id, user.id, "ban", 0, reason)
                     else:
                         return
@@ -2959,7 +2997,9 @@ class GuardEngine:
                                     else "🛡 [AI-智能广告杀手已永久封禁，未另行删除触发消息]")
                 except TelegramError as exc:
                     logger.error("封禁 %s 失败: %s", actor_id, exc)
-                    status_badge = "⚠️ [封禁失败]" + (" 已删触发消息。" if deleted_ok else "")
+                    note_sample(banned=failure_status(exc),error=failure_detail("封禁",exc))
+                    status_badge = ("⚠️ [封禁结果未确认]" if exact_sample and failure_status(exc)=="uncertain"
+                                    else "⚠️ [封禁失败]") + (" 已删触发消息。" if deleted_ok else "")
                 if ban_ok:
                     await self.announce_ban_in_group(
                         bot, chat.id, gs, display_name=display_name, actor_id=actor_id,

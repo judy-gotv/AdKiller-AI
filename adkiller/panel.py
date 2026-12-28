@@ -152,6 +152,7 @@ def build_start_dashboard(
         ],
     ]
     buttons.append([InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")])
+    buttons.append([InlineKeyboardButton("🔬 样本确认队列", callback_data="sample:queue:0")])
     for gs in groups_all[:8]:
         buttons.append(
             [
@@ -1210,6 +1211,12 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
     if not msg or not user or msg.chat.type != ChatType.PRIVATE:
         return
 
+    # A reply to an exact persisted sample card cannot fall through to
+    # unrelated configuration input, even when another draft is active.
+    samples = context.application.bot_data.get("sample_actions")
+    if samples and engine.is_owner(user.id) and await samples.on_link(context.bot,msg):
+        return
+
     community_panel = context.application.bot_data.get("community_panel")
     if community_panel and await community_panel.receive(update, context):
         return
@@ -1218,9 +1225,6 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
 
     field_name = engine.pop_owner_input_state(user.id) if engine.is_owner(user.id) else None
     if not field_name:
-        samples = context.application.bot_data.get("sample_actions")
-        if samples and engine.is_owner(user.id) and await samples.on_link(context.bot, msg):
-            return
         handled_cfg = await _process_admin_config_input(update, context)
         if not handled_cfg and engine.is_owner(user.id) and getattr(msg, "forward_origin", None) is not None:
             await _diagnose_forwarded_sample(update, context)
@@ -2284,7 +2288,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             toast = "已开启商城；点「商城管理」" if enabled else "已关闭商城"
         else:
             toast = "已开启免费抽奖；点「抽奖设置」" if enabled else "已关闭免费抽奖并取消未结束活动"
-    elif action in ("sample_menu", "sample_toggle"):
+    elif action in ("sample_menu", "sample_toggle", "sample_history"):
         from .sample_enforcement import OPTION
         service = context.application.bot_data.get("sample_actions")
         if not service:
@@ -2299,6 +2303,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not rights.satisfies(require_delete=True, require_restrict=True):
             await query.answer("仅本群有删除及限制权限的真实管理员可设置", show_alert=True)
             return
+        if action == "sample_history":
+            text, markup = service.history_view(cid)
+            try:
+                await context.bot.send_message(user.id,text,reply_markup=markup,disable_web_page_preview=True)
+            except TelegramError:
+                await query.answer("请先私聊机器人发送 /start 再打开明细",show_alert=True)
+                return
+            await query.answer("详细执行记录已发送私聊")
+            return
         store = engine.storage.moderation
         if action == "sample_toggle":
             service.set_enabled(cid, not store.enabled(cid, OPTION))
@@ -2307,10 +2320,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         history = "\n".join(f"#{r['mid']} · {r['score']}分 · {r['result']}" for r in rows) or "暂无"
         text = (f"🔬 样本查杀联动 · {gs.chat_title or cid}\n状态：{'已开启' if enabled else '已关闭'}"
                 "\n按本群阈值、灰区与阶梯处罚执行，试运行不处罚。"
-                "\n私聊转发后确认来源/回复原消息链接，或本群回复原广告发送 /checkspam。"
+                "\n私聊转发后独立入队、确认来源/回复原消息链接，或本群回复原广告发送 /checkspam。"
+                "\n多条待确认任务互不覆盖，重启可继续确认有效任务。"
                 "\n仅索引开启期间的近期消息指纹（不存群聊正文），无法确认来源则不处罚。"
                 "\n最近执行记录：\n" + history)
         markup = InlineKeyboardMarkup([[InlineKeyboardButton("关闭联动" if enabled else "开启联动", callback_data=f"cfg:sample_toggle:{cid}")],
+                                      [InlineKeyboardButton("详细执行记录 / 日期筛选（私聊）",callback_data=f"cfg:sample_history:{cid}")],
                                       [InlineKeyboardButton("返回", callback_data=f"cfg:open:{cid}")]])
         await query.answer(f"样本联动已{'开启' if enabled else '关闭'}" if action == "sample_toggle" else "样本查杀联动")
         try:
