@@ -17,6 +17,8 @@ from telegram.error import BadRequest, Forbidden, TelegramError
 from .job_panel import RaffleJobs
 from .shop_panel import ShopPanel, _flag, shop_link, tick_shop
 
+from .group_migration import group_held, migration_io
+
 logger = logging.getLogger("adkiller")
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 MAX_ID = 2**63 - 1
@@ -199,6 +201,7 @@ class CommunityService:
     def __init__(self, engine):
         self.engine = engine
         self.store = engine.storage.addons
+        self.store.can_finish_raffle = lambda cid: not group_held(self.engine, cid)
         self.jobs = RaffleJobs(engine)
         self.shop_panel = ShopPanel(engine)
         self.store.shop.can_notify = lambda chat_id: self.engine.is_group_allowed(chat_id) and _flag(self.engine, chat_id)
@@ -245,7 +248,8 @@ class CommunityService:
     async def publish_card(self, bot, raffle_id: int) -> bool:
         async with self._publishing:
             row = self.store.raffle(raffle_id)
-            if not row or row["status"] != "open" or row["closes_at"] <= int(time.time()):
+            if (not row or row["status"] != "open" or row["closes_at"] <= int(time.time())
+                    or group_held(self.engine, row["chat_id"])):
                 return False
             if row["message_id"]:
                 return True
@@ -279,36 +283,39 @@ class CommunityService:
         now = int(time.time()) if now is None else now
         self.store.finish_due(now)
         for row in self.store.unpublished(now):
+            if group_held(self.engine, row["chat_id"]):
+                continue
             if not row["message_id"] or not self.engine.is_group_allowed(row["chat_id"]):
                 self.jobs.public_result(row["id"], "failed")
                 self.store.mark_announced(row["id"])
                 continue
-            text = _result_text(row)
-            status = "sent"
-            try:
-                await bot.edit_message_text(
-                    text=text, chat_id=row["chat_id"], message_id=row["message_id"],
-                    parse_mode=ParseMode.HTML, reply_markup=None, link_preview_options=NO_PREVIEW,
-                )
-            except Forbidden:
-                self.jobs.public_result(row["id"], "failed")
-                self.store.mark_announced(row["id"])
-                continue
-            except BadRequest as exc:
-                error = str(exc).lower()
-                if "message is not modified" in error:
-                    pass  # Retry after a restart; the result is already visible.
-                elif "message to edit not found" in error or "message can't be edited" in error:
-                    # Do not repeatedly send fresh messages if the group deleted its card.
-                    logger.warning("抽奖 %s 的原卡片不可编辑，结果仍保存在数据库", row["id"])
-                    status = "failed"
-                else:
-                    logger.warning("抽奖 %s 公布失败（%s）", row["id"], type(exc).__name__)
+            with migration_io(self.engine, row["chat_id"]):
+                text = _result_text(row)
+                status = "sent"
+                try:
+                    await bot.edit_message_text(
+                        text=text, chat_id=row["chat_id"], message_id=row["message_id"],
+                        parse_mode=ParseMode.HTML, reply_markup=None, link_preview_options=NO_PREVIEW,
+                    )
+                except Forbidden:
+                    self.jobs.public_result(row["id"], "failed")
+                    self.store.mark_announced(row["id"])
                     continue
-            except TelegramError:
-                continue
-            self.jobs.public_result(row["id"], status)
-            self.store.mark_announced(row["id"])
+                except BadRequest as exc:
+                    error = str(exc).lower()
+                    if "message is not modified" in error:
+                        pass  # Retry after a restart; the result is already visible.
+                    elif "message to edit not found" in error or "message can't be edited" in error:
+                        # Do not repeatedly send fresh messages if the group deleted its card.
+                        logger.warning("抽奖 %s 的原卡片不可编辑，结果仍保存在数据库", row["id"])
+                        status = "failed"
+                    else:
+                        logger.warning("抽奖 %s 公布失败（%s）", row["id"], type(exc).__name__)
+                        continue
+                except TelegramError:
+                    continue
+                self.jobs.public_result(row["id"], status)
+                self.store.mark_announced(row["id"])
         await self.jobs.tick(bot, now)
 
 

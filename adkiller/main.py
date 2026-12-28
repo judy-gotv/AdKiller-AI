@@ -271,6 +271,8 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     engine.community_extensions = CommunityExtensions(engine)
     app.bot_data["engine"] = engine
     app.bot_data["startup_time"] = time.time()
+    from .group_migration import PATTERN as MIGRATION_PATTERN, observe_migration, handle_migration_callback
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.MIGRATE, observe_migration), group=-3)
     app.add_handler(TypeHandler(Update, _skip_stale_actions), group=-2)
     app.bot_data["workbench"] = Workbench(engine)
     app.bot_data["sample_actions"] = SampleActions(engine)
@@ -324,6 +326,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         (handle_job_callback, JOB_CALLBACK_PATTERN),
         (handle_shop_callback, SHOP_CALLBACK_PATTERN),
         (handle_sample_callback, SAMPLE_PATTERN),
+        (handle_migration_callback, MIGRATION_PATTERN),
     ):
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
     app.add_handler(CallbackQueryHandler(handle_callback), group=0)

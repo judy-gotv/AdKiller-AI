@@ -47,9 +47,12 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
     async def test_stale_gate_registered_before_all_action_handlers(self):
         from adkiller.main import _skip_stale_actions, PollingBot
         self.assertIsInstance(self.app.bot, PollingBot)
-        first = min(self.app.handlers)
-        self.assertEqual(first, -2)
-        self.assertIs(self.app.handlers[first][0].callback, _skip_stale_actions)
+        from adkiller.group_migration import observe_migration
+        # The only earlier handler consumes Telegram migration service events,
+        # with its own freshness/idempotency guard; other actions still hit -2.
+        self.assertEqual(min(self.app.handlers), -3)
+        self.assertIs(self.app.handlers[-3][0].callback, observe_migration)
+        self.assertIs(self.app.handlers[-2][0].callback, _skip_stale_actions)
         self.assertIs(self.app.update_processor, self.engine.order)
 
     async def test_management_panel_buttons_reach_the_expected_handlers(self):

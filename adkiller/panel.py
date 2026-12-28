@@ -151,6 +151,7 @@ def build_start_dashboard(
     ]
     buttons.append([InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")])
     buttons.append([InlineKeyboardButton("🔬 样本确认队列", callback_data="sample:queue:0")])
+    buttons.append([InlineKeyboardButton("🗂 群升级数据迁移", callback_data="mg:list")])
     for gs in groups_all[:8]:
         buttons.append(
             [
@@ -1556,6 +1557,8 @@ async def cmd_config(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     if not engine.is_group_allowed(msg.chat.id):
+        if (engine.group_migrations.held(msg.chat.id) and user and engine.is_owner(user.id)):
+            await msg.reply_text("群升级迁移待处理或旧群已归档，请私聊机器人 /start → 群升级数据迁移。")
         return
     if not await engine.check_message_admin_perm(
         context.bot, msg, user=user, require_restrict=True, allow_readonly_sender_chat=True

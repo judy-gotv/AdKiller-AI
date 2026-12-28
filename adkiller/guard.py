@@ -50,6 +50,8 @@ from .xray import (
     extract_xray,
 )
 
+from .group_migration import GroupMigrations, group_held
+
 logger = logging.getLogger("adkiller.guard")
 
 # Telegram treats restrict until_date < 30s from now as permanent; require >= 45s safety margin.
@@ -491,6 +493,7 @@ class GuardEngine:
         self._alert_after: dict[tuple[int, str], float] = {}
         self.cfg = cfg
         self.storage = storage
+        self.group_migrations = GroupMigrations(self)
         self.llm = llm
         self.ai_usage = AIUsageStore(storage.conn)
         self.llm.usage_store = self.ai_usage
@@ -681,7 +684,7 @@ class GuardEngine:
 
     def automatic_enforcement_allowed(self, cid: int) -> bool:
         gs = self.get_group_settings(cid)
-        return gs.enabled and not gs.dry_run
+        return self.is_group_allowed(cid) and gs.enabled and not gs.dry_run
 
     def _shadow_log(self, cid: int, uid: int | None, name: str, trigger: str, reason: str,
                     intended: str, *, preview: str = "", score: int = 100, channel: int | None = None) -> None:
@@ -716,7 +719,7 @@ class GuardEngine:
                 await ext.maybe_keyword(bot, msg)
 
     def is_group_allowed(self, chat_id: int) -> bool:
-        return (not self.cfg.allowed_group_ids) or (chat_id in self.cfg.allowed_group_ids)
+        return self.group_migrations.allowed(chat_id, self.cfg.allowed_group_ids)
 
     def has_any_owner(self) -> bool:
         return bool(self.get_owner_ids())
@@ -1063,6 +1066,8 @@ class GuardEngine:
         except asyncio.CancelledError:
             # Leave DB row intact so restart resumes countdown!
             return
+        if group_held(self, chat_id):
+            return  # keep old coordinate for migration archive; never replay it
         try:
             await bot.delete_message(chat_id, message_id)
         except TelegramError:
@@ -1077,6 +1082,8 @@ class GuardEngine:
         """Restore persisted pending auto-delete timers across restarts."""
         now = time.time()
         for chat_id, message_id, delete_at in self.storage.list_pending_deletes():
+            if group_held(self, chat_id):
+                continue
             if now - delete_at > 172800:
                 # Over 48h past due — prune stale record cleanly
                 self.storage.delete_pending_delete(chat_id, message_id)
@@ -1104,7 +1111,7 @@ class GuardEngine:
         force_when_dry_run: bool = False,
     ) -> Optional[int]:
         """Send customizable ban notice in group chat and schedule persistent auto-delete if configured."""
-        if gs.dry_run and not force_when_dry_run:
+        if group_held(self, chat_id) or (gs.dry_run and not force_when_dry_run):
             return None
         token = await record_ban(self, bot, gs, actor_id, display_name, reason)
         if not gs.announce_in_group:
@@ -1767,6 +1774,8 @@ class GuardEngine:
 
     async def resolve_log_chat(self, bot: Any, gs: GroupSettings) -> Optional[int]:
         """Resolve audit log destination; revokes DM binding ONLY on confirmed demotion (not transient errors)."""
+        if group_held(self, gs.chat_id):
+            return None
         settings = self.storage.moderation
         if not settings.enabled(gs.chat_id, "dm_log"):
             return None
@@ -1872,6 +1881,8 @@ class GuardEngine:
 
     async def _ensure_group_authorized_runtime(self, bot: Any, chat: Any) -> bool:
         """Defense-in-depth runtime authorization check (seals offline-add / drop_pending_updates loophole)."""
+        if group_held(self, chat.id):
+            return False  # verified migration pending/retired; never auto-leave target
         if not self.is_group_allowed(chat.id):
             await self._reject_and_leave_unauthorized_group(
                 bot, chat, reason_text="该群不在 ALLOWED_GROUP_IDS 允许列表中"
@@ -1926,6 +1937,8 @@ class GuardEngine:
             return
 
         inviter = getattr(cm, "from_user", None)
+        if group_held(self, cm.chat.id):
+            return  # migration target remains held, not a stranger to auto-leave
         if not self.is_group_allowed(cm.chat.id):
             await self._reject_and_leave_unauthorized_group(
                 context.bot,
@@ -1939,6 +1952,7 @@ class GuardEngine:
             self.is_owner_only_join_enabled()
             and self.has_any_owner()
             and (cm.chat.id not in self.cfg.allowed_group_ids)
+            and not self.group_migrations.inherited(cm.chat.id)
             and not (inviter and self.is_owner(inviter.id))
         ):
             await self._reject_and_leave_unauthorized_group(

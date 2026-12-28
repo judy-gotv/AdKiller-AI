@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import sqlite3
+from .group_migration import unheld_sql
 
 
 MAX_STOCK = 100_000
@@ -458,8 +459,8 @@ class ShopStore:
     def next_jobs(self, now):
         with self.transaction():
             self._queue_restock(now)
-            return self.conn.execute("""SELECT * FROM shop_jobs WHERE status='queued' AND not_before<=?
-                ORDER BY id LIMIT 25""", (now,)).fetchall()
+            return self.conn.execute("""SELECT * FROM shop_jobs WHERE status='queued' AND not_before<=?"""
+                + unheld_sql(self.conn, "shop_jobs.chat_id") + " ORDER BY id LIMIT 25", (now,)).fetchall()
 
     def start_job(self, jid, now):
         with self.conn:

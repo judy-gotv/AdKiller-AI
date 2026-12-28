@@ -17,6 +17,7 @@ class MessageOrder(BaseUpdateProcessor):
         self._active: dict[asyncio.Task, asyncio.Lock] = {}
         self.observe = None
         self._observation = ContextVar("review_observation", default=None)
+        self._processing: dict[asyncio.Task, int | None] = {}
 
     async def initialize(self) -> None:
         pass
@@ -75,8 +76,21 @@ class MessageOrder(BaseUpdateProcessor):
         with self.observing(update):
             await super().process_update(update,coroutine)
 
+    def has_other_updates(self, *cids: int) -> bool:
+        current = asyncio.current_task()
+        # Private actions may target a group via a stored session rather than
+        # the callback message's chat; conservatively wait for them too.
+        return any(t is not current and (not cids or chat is None or chat > 0 or chat in cids)
+                   for t, chat in self._processing.items())
+
     async def do_process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
         msg = (update.message or update.edited_message) if isinstance(update, Update) else None
-        with self.observing(update):
-            async with self.turn(msg):
-                await coroutine
+        task = asyncio.current_task()
+        chat = getattr(update, "effective_chat", None)
+        self._processing[task] = getattr(chat, "id", None)
+        try:
+            with self.observing(update):
+                async with self.turn(msg):
+                    await coroutine
+        finally:
+            self._processing.pop(task, None)

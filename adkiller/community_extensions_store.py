@@ -1,6 +1,7 @@
 """Group-scoped persistence for optional Telegram community features."""
 
 from __future__ import annotations
+from .group_migration import unheld_sql
 
 import json
 import sqlite3
@@ -283,7 +284,8 @@ class ExtensionStore:
             "SELECT n.*,e.chat_id,e.title,e.starts_at,e.timezone,e.cancelled,u.state AS user_state "
             "FROM ce_notices n JOIN ce_events e ON n.event_id=e.id "
             "LEFT JOIN ce_event_users u ON n.attendee_id=u.id "
-            "WHERE n.state='queued' AND deadline>? ORDER BY n.id LIMIT 25", (now,),
+            "WHERE n.state='queued' AND deadline>?" + unheld_sql(self.conn, "e.chat_id")
+            + " ORDER BY n.id LIMIT 25", (now,),
         ).fetchall()
 
     def notice_state(self, notice: int, state: str, expected: str = "queued") -> bool:
@@ -330,7 +332,7 @@ class ExtensionStore:
             )
         return self.conn.execute(
             "SELECT * FROM ce_announcements WHERE state='queued' AND send_at<=? AND deadline>? "
-            "ORDER BY send_at,id LIMIT 20", (now, now),
+            + unheld_sql(self.conn, "ce_announcements.chat_id") + " ORDER BY send_at,id LIMIT 20", (now, now),
         ).fetchall()
 
     def announcement_state(self, id_: int, state: str, expected: str, message_id=None):
@@ -342,7 +344,8 @@ class ExtensionStore:
 
     def due_unpins(self, now: int):
         return self.conn.execute(
-            "SELECT * FROM ce_announcements WHERE pinned=1 AND unpin_at>0 AND unpin_at<=? LIMIT 20", (now,),
+            "SELECT * FROM ce_announcements WHERE pinned=1 AND unpin_at>0 AND unpin_at<=?"
+            + unheld_sql(self.conn, "ce_announcements.chat_id") + " LIMIT 20", (now,),
         ).fetchall()
 
     def set_pin_result(self, id_: int, value: int):

@@ -15,6 +15,8 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from .shop_store import MAX_STOCK, ORDER_LABELS, ShopError
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+from .group_migration import group_held
+
 SHOP_CALLBACK_PATTERN = r"^sx:[0-9a-f]{12}:[a-z]{1,8}[0-9]{0,19}$"
 START = re.compile(r"shop_([np][1-9][0-9]{0,18})_(a|o|[0-9]{1,19})")
 TTL = 25 * 60
@@ -561,6 +563,8 @@ async def tick_shop(engine, bot, now):
     store = engine.storage.addons.shop
     store.recover_jobs(now)
     for job in store.next_jobs(now):
+        if group_held(engine, job["chat_id"]):
+            continue
         if not store.start_job(job["id"], now):
             continue
         if job["kind"] == "restock":
@@ -571,6 +575,9 @@ async def tick_shop(engine, bot, now):
                 member = await bot.get_chat_member(job["chat_id"], job["user_id"])
             except TelegramError as exc:
                 store.finish_job(job, "failed", now, type(exc).__name__)
+                continue
+            if group_held(engine, job["chat_id"]):
+                store.defer_restock(job, now)
                 continue
             if not _is_member(member):
                 store.finish_job(job, "cancelled", now)

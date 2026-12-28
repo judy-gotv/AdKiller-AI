@@ -9,6 +9,8 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
+from .group_migration import group_held, unheld_sql
+
 JOB_CALLBACK_PATTERN = (
     r"^jobs:(?:home|dmon|dmoff|raffle|shop|ra|sh|rr|sr|ru):"
     r"-[1-9][0-9]{0,17}(?::[0-9]{1,18}){0,2}$"
@@ -28,7 +30,7 @@ _DETAIL = {
     "recipient_unavailable": "对方可能还没私聊 Bot，或者已屏蔽 Bot",
     "rejected": "Telegram 拒绝了此消息", "rate_limit": "Telegram 限流，稍后再试",
     "network": "无法确认 Telegram 是否收到", "lease": "发送期间重启或超时",
-    "group_disabled": "群不再启用", "expired": "超过七天未发送",
+    "migration": "群升级后暂停，管理员核实后手动重试", "group_disabled": "群不再启用", "expired": "超过七天未发送",
 }
 
 
@@ -117,9 +119,11 @@ class RaffleJobs:
             rows = self.conn.execute("""
                 SELECT r.*, p.dm_requested FROM v22_raffle_publication p JOIN community_raffles r
                 ON r.id=p.raffle_id AND r.chat_id=p.chat_id
-                WHERE p.seeded=0 AND r.status<>'open' ORDER BY r.id LIMIT 50
-            """).fetchall()
+                WHERE p.seeded=0 AND r.status<>'open'
+            """ + unheld_sql(self.conn, "r.chat_id") + " ORDER BY r.id LIMIT 50").fetchall()
             for row in rows:
+                if group_held(self.engine, row["chat_id"]):
+                    continue
                 if row["dm_requested"] and row["status"] == "drawn" and row["message_id"]:
                     for user_id, _ in json.loads(row["winners"]):
                         self.conn.execute("""
@@ -194,9 +198,10 @@ class RaffleJobs:
         self._seed(now)
         due = self.conn.execute("""
             SELECT id, chat_id FROM v22_raffle_notices WHERE state='queued' AND due_at<=? AND expires_at>?
-            ORDER BY due_at, id LIMIT 10
-        """, (now, now)).fetchall()
+        """ + unheld_sql(self.conn, "v22_raffle_notices.chat_id") + " ORDER BY due_at, id LIMIT 10", (now, now)).fetchall()
         for item in due:
+            if group_held(self.engine, item["chat_id"]):
+                continue
             if not _pilot(self.engine, item["chat_id"], "jobs"):
                 # Park pilot-disabled work briefly without consuming attempts or blocking other groups.
                 with self.conn:

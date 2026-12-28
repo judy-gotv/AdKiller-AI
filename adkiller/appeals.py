@@ -18,6 +18,8 @@ MIN_REMINDER_MINUTES = 15
 MAX_REMINDER_MINUTES = 7 * 1440
 MIN_COOLDOWN_MINUTES = 5
 MAX_COOLDOWN_MINUTES = 1440
+from .group_migration import unheld_sql
+
 logger = logging.getLogger(__name__)
 
 
@@ -167,7 +169,7 @@ class ModerationStore:
             AND a.busy_until<=? AND r.reminder_minutes>0
             AND a.applied_at+r.reminder_minutes*60<=?
             AND r.last_reminder_at+r.cooldown_minutes*60<=?
-            """ + allow_sql + " ORDER BY a.applied_at,a.token LIMIT 50",
+            """ + allow_sql + unheld_sql(self.conn, "a.chat_id") + " ORDER BY a.applied_at,a.token LIMIT 50",
             (now-MAX_AGE, now, now, now,*allowed_groups)).fetchall()
 
     def claim_reminder(self, token: str, cid: int, now: int) -> bool:
@@ -424,7 +426,10 @@ async def remind_pending(engine, bot, now: int | None = None) -> None:
     now = int(time.time()) if now is None else now
     store = engine.storage.moderation
     attempted = 0
-    for case in store.pending_reminders(now, engine.cfg.allowed_group_ids):
+    migrations = getattr(engine, "group_migrations", None)
+    allowed = (migrations.configured_with_aliases(engine.cfg.allowed_group_ids)
+               if migrations else engine.cfg.allowed_group_ids)
+    for case in store.pending_reminders(now, allowed):
         cid = case["chat_id"]
         if not engine.is_group_allowed(cid) or not engine.storage.has_group(cid):
             continue

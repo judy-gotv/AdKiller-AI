@@ -7,12 +7,14 @@ import random
 import sqlite3
 import time
 
+from .group_migration import unheld_sql
 from .shop_store import ShopStore
 
 
 class AddonStore:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
+        self.can_finish_raffle = lambda chat_id: True
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS community_flags (
                 chat_id INTEGER NOT NULL, feature TEXT NOT NULL,
@@ -192,9 +194,12 @@ class AddonStore:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             rows = self.conn.execute(
-                "SELECT * FROM community_raffles WHERE status='open' AND closes_at<=? LIMIT 50", (now,)
+                "SELECT * FROM community_raffles WHERE status='open' AND closes_at<=?"
+                + unheld_sql(self.conn, "community_raffles.chat_id") + " LIMIT 50", (now,)
             ).fetchall()
             for row in rows:
+                if not self.can_finish_raffle(row["chat_id"]):
+                    continue
                 people = self.conn.execute(
                     "SELECT user_id, name FROM community_raffle_entries WHERE raffle_id=?", (row["id"],)
                 ).fetchall()
@@ -210,8 +215,8 @@ class AddonStore:
     def unpublished(self, now: int) -> list[sqlite3.Row]:
         return self.conn.execute(
             """SELECT * FROM community_raffles
-               WHERE announced=0 AND status<>'open' AND closes_at >= ?
-               ORDER BY id LIMIT 50""", (now - 86400,)
+               WHERE announced=0 AND status<>'open' AND closes_at >= ?"""
+               + unheld_sql(self.conn, "community_raffles.chat_id") + " ORDER BY id LIMIT 50", (now - 86400,)
         ).fetchall()
 
     def mark_announced(self, raffle_id: int) -> None:

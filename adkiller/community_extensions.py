@@ -20,6 +20,8 @@ from telegram.error import BadRequest, TelegramError
 from .community_extensions_store import ExtensionStore
 from .community_points import CommunityPoints, TITLE as POINTS_TITLE
 
+from .group_migration import migration_io
+
 logger = logging.getLogger(__name__)
 COMMUNITY_EXTENSION_PATTERN = r"^ce:[a-z0-9:_-]{1,58}$"
 GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
@@ -1020,25 +1022,27 @@ class CommunityExtensions:
                 self.store.announcement_state(id_, "unknown", "sending")
             else:
                 self.store.announcement_state(id_, "posted", "sending", sent.message_id)
-                if item["unpin_at"] > current():
-                    # Record responsibility before API I/O so a restart still cleans up any pin.
-                    self.store.set_pin_result(id_, 1)
-                    try:
-                        await bot.pin_chat_message(chat, sent.message_id, disable_notification=True)
-                    except BadRequest:
-                        self.store.set_pin_result(id_, -1)
-                    except TelegramError:
-                        logger.info("Announcement pin unconfirmed, group %s", chat)
+                if item["unpin_at"] > current() and self._known(chat):
+                    with migration_io(self.engine, chat):
+                        # Record responsibility before API I/O so a restart still cleans up any pin.
+                        self.store.set_pin_result(id_, 1)
+                        try:
+                            await bot.pin_chat_message(chat, sent.message_id, disable_notification=True)
+                        except BadRequest:
+                            self.store.set_pin_result(id_, -1)
+                        except TelegramError:
+                            logger.info("Announcement pin unconfirmed, group %s", chat)
         # Cleanup is independent of any future pilot/toggle decision.
         for item in self.store.due_unpins(current()):
             if not self._known(item["chat_id"]):
                 continue
-            try:
-                await bot.unpin_chat_message(item["chat_id"], item["message_id"])
-            except TelegramError:
-                self.store.set_pin_result(item["id"], -2)
-            else:
-                self.store.set_pin_result(item["id"], 2)
+            with migration_io(self.engine, item["chat_id"]):
+                try:
+                    await bot.unpin_chat_message(item["chat_id"], item["message_id"])
+                except TelegramError:
+                    self.store.set_pin_result(item["id"], -2)
+                else:
+                    self.store.set_pin_result(item["id"], 2)
 
 
 async def community_extension_callback(update, context):

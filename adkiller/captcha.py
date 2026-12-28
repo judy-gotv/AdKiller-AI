@@ -14,6 +14,8 @@ from telegram.error import TelegramError
 
 from .storage import Storage
 
+from .group_migration import held_in_conn
+
 logger = logging.getLogger("adkiller.captcha")
 
 FRUIT_CHOICES = [
@@ -189,7 +191,7 @@ class SimpleCaptchaManager:
         return True
 
     async def _delete_prompt(self, bot, entry: PendingCaptcha) -> None:
-        if entry.message_id <= 0:
+        if entry.message_id <= 0 or (self.storage and held_in_conn(self.storage.conn,entry.chat_id)):
             return
         try:
             await bot.delete_message(entry.chat_id, entry.message_id)
