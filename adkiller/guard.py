@@ -2394,6 +2394,7 @@ class GuardEngine:
                     reason="本群已开启「一律拦截外部频道马甲」",
                     xray=xray,
                     profile={},
+                    cache_revision=cache_revision,
                 )
                 return
 
@@ -2465,6 +2466,7 @@ class GuardEngine:
                     context.bot, msg, gs, action="delete_only", trigger_type="join_raid",
                     score=100, reason="群守护生效中，短时限制本轮新成员发链接和媒体",
                     xray=xray, profile={},
+                    cache_revision=cache_revision,
                 )
                 return
 
@@ -2557,17 +2559,16 @@ class GuardEngine:
         cid = msg.chat.id
 
         async def defer_stale(profile):
+            self._assert_review_current()
             if self.audit_cache_revision(cid) == cache_revision:
                 return False
             reason = "审核规则或 AI 配置已变化，旧审核结果不再用于自动处罚／缓存，请人工检查"
             if reserved_first:
-                self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True)
+                self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True,
+                                                 token=self._active_review_token())
             if reserved_layered:
-                with self.storage.conn:
-                    self.storage.conn.execute(
-                        "DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?",
-                        (cid, actor_id, msg.message_id),
-                    )
+                self.storage.release_layered_review(cid, actor_id, msg.message_id,
+                                                    token=self._active_review_token())
             self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
                                     actor_id if is_channel_speaker else None,
                                     str(profile.get("full_name") or actor_id),
@@ -2593,6 +2594,7 @@ class GuardEngine:
                     reason="命中 CAS 全球垃圾广告黑名单",
                     xray=xray,
                     profile=profile,
+                    cache_revision=cache_revision,
                 )
                 return
 
@@ -2644,6 +2646,7 @@ class GuardEngine:
                         xray=xray,
                         profile=profile,
                         extra_msg_ids=burst_ids,
+                        cache_revision=cache_revision,
                     )
                     return
 
@@ -2661,6 +2664,7 @@ class GuardEngine:
                         xray=xray,
                         profile=profile,
                         extra_msg_ids=burst_ids,
+                        cache_revision=cache_revision,
                     )
                     return
 
@@ -2705,6 +2709,7 @@ class GuardEngine:
                     xray=xray,
                     profile=profile,
                     extra_msg_ids=burst_ids,
+                    cache_revision=cache_revision,
                 )
                 return
 
@@ -2720,6 +2725,7 @@ class GuardEngine:
                 reason=f"发送高危可执行/安装包文件：{xray.dangerous_filename}",
                 xray=xray,
                 profile=profile,
+                cache_revision=cache_revision,
             )
             return
 
@@ -2737,6 +2743,7 @@ class GuardEngine:
                     reason=f"调用未授权外部内联机器人 {xray.via_bot}",
                     xray=xray,
                     profile=profile,
+                    cache_revision=cache_revision,
                 )
                 return
 
@@ -3007,8 +3014,9 @@ class GuardEngine:
         repeat_extra_ids: list[int] = []
         repeat_note = ""
         if not gs.dry_run and not image_evidence and 50 <= effective_score < gs.spam_score and txt_repeat_fp:
+            session_generation = self.storage.review_lifecycle.generation(cid, actor_id)
             suspect_key = hashlib.sha256(
-                f"{msg.chat.id}:{actor_id}:{txt_repeat_fp}:{cache_revision[0]}:{cache_revision[1]}{'' if can_enforce else ':negative_review_only'}".encode("utf-8")
+                f"{msg.chat.id}:{actor_id}:{session_generation}:{txt_repeat_fp}:{cache_revision[0]}:{cache_revision[1]}{'' if can_enforce else ':negative_review_only'}".encode("utf-8")
             ).hexdigest()[:32]
             eff, hits, tracked_ids = self.storage.record_repeat_suspect(
                 suspect_key, msg.chat.id, actor_id, effective_score, msg.message_id
