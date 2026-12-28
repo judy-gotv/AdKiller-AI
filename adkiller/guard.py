@@ -40,6 +40,7 @@ from .audit_cache import AuditCacheRevisions, CacheRevision
 from .moderation_v22 import ModerationV22, extract_image_signals, media_support, pilot_moderation
 from .moderation_rate import ModerationRateLimiter, RateActionSkipped, RateActionUncertain, RetryProof, is_definite_rejection
 from .order import MessageOrder
+from .review_lifecycle import ReviewObservation, ReviewSuperseded, actor_of, timestamp
 from .rules import evaluate_basic_rules
 from .storage import GroupSettings, Storage
 from .xray import (
@@ -296,6 +297,13 @@ class SwarmTracker:
         while len(self._events) >= self.max_keys:
             self._events.pop(next(iter(self._events)))
 
+    def clear_actor(self, chat_id: int, actor_id: int, mid: int | None = None) -> None:
+        for key in [k for k in self._events if k[0] == chat_id]:
+            q = self._events[key]
+            self._events[key] = deque((e for e in q if not (e[1] == actor_id and (mid is None or e[2] == mid))),maxlen=q.maxlen)
+            if not self._events[key]:
+                self._events.pop(key,None)
+
     def record_and_check(
         self,
         chat_id: int,
@@ -479,6 +487,7 @@ class SpamFingerprintCache:
 class GuardEngine:
     def __init__(self, cfg: AppConfig, storage: Storage, llm: UniversalAIClient):
         self.order = MessageOrder()
+        self.order.observe = self._observe_review_update
         self._alert_after: dict[tuple[int, str], float] = {}
         self.cfg = cfg
         self.storage = storage
@@ -582,6 +591,87 @@ class GuardEngine:
         self.audit_cache.bump(cid, "manual")
         self.audit_cache_status(cid)
 
+    def _observe_review_update(self, update):
+        lifecycle = self.storage.review_lifecycle
+        event = getattr(update, "chat_member", None)
+        if (event and event.chat and event.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+                and self.is_group_allowed(event.chat.id)):
+            result = lifecycle.observe_membership(event, getattr(update, "update_id", None))
+            if result is not None:
+                accepted, new_session = result
+                cid, uid = event.chat.id, event.new_chat_member.user.id
+                if accepted and new_session:
+                    key = (cid,uid)
+                    for mapping in (self.user_fragments,self.recent_msgs,self.recently_banned,self._flood_strikes):
+                        mapping.pop(key,None)
+                    self.flood.clear_actor(cid,uid)
+                    self._shadow_flood.clear_actor(cid,uid)
+                    self.swarm.clear_actor(cid,uid)
+                    self.recent_context.pop(cid,None)
+                return ReviewObservation("membership",cid,uid,accepted,
+                    event_at=timestamp(event.date),event_id=update.update_id)
+        edited = getattr(update,"edited_message",None)
+        msg = edited or getattr(update,"message",None)
+        # Migration service messages are handled separately; creating metadata
+        # on the destination before its migration preview can cause false conflicts.
+        if msg and (getattr(msg,"migrate_to_chat_id",None) or getattr(msg,"migrate_from_chat_id",None)):
+            return None
+        if (msg and msg.chat and msg.chat.type in (ChatType.GROUP,ChatType.SUPERGROUP)
+                and self.is_group_allowed(msg.chat.id)):
+            obs = lifecycle.observe_message(msg, bool(edited), getattr(update,"update_id",None))
+            if obs and obs.accepted and edited:
+                # Earlier text/IDs in volatile context are no longer evidence.
+                actor = actor_of(msg)
+                if actor:
+                    key = (msg.chat.id,actor.id)
+                    q = self.user_fragments.get(key)
+                    if q:
+                        self.user_fragments[key] = deque((entry for entry in q if entry[1]!=msg.message_id),maxlen=q.maxlen)
+                    self.flood.clear_actor(*key)
+                    self._shadow_flood.clear_actor(*key)
+                    self.swarm.clear_actor(*key,msg.message_id)
+                    # Counts older than the bounded list of stored message IDs
+                    # cannot be reconstructed after editing. Retire this actor's
+                    # transient repeat evidence rather than inflating a new verdict.
+                    with self.storage.conn:
+                        self.storage.conn.execute("DELETE FROM repeat_suspects WHERE chat_id=? AND actor_id=?",key)
+                self.recent_context.pop(msg.chat.id,None)
+            return obs
+        return None
+
+    def _active_review_token(self):
+        obs = self.order.observation()
+        return obs.token if obs and obs.kind=="message" and obs.accepted else None
+
+    def capture_review_token(self, msg):
+        """Exact observation for safe delayed dispatch/retry, or None if not proved."""
+        obs = self.order.observation()
+        actor = actor_of(msg)
+        if obs and obs.kind == "message" and (obs.chat_id,obs.object_id)==(msg.chat.id,msg.message_id):
+            token = obs.token
+            if token and actor and token.actor_id==actor.id and self.storage.review_lifecycle.current(token):
+                return token
+            return None
+        return self.storage.review_lifecycle.capture(msg)
+
+    def review_token_current(self, token):
+        return self.storage.review_lifecycle.current(token)
+
+    def review_current(self):
+        """A later edit/member transition invalidates the current automatic review."""
+        obs = self.order.observation()
+        if obs is None:
+            return True  # explicit sample/manual paths validate independently
+        if not obs.accepted:
+            return False
+        if obs.kind == "membership":
+            return self.storage.review_lifecycle.member_event_current(obs)
+        return self.review_token_current(obs.token)
+
+    def _assert_review_current(self):
+        if not self.review_current():
+            raise ReviewSuperseded("消息修订或入群会话已变化，旧审核不再自动处置")
+
     def _vision_permission(self, cid: int) -> bool:
         row = self.storage.conn.execute("SELECT vision_enabled FROM group_settings WHERE chat_id=?", (cid,)).fetchone()
         return bool(row and row[0] and self.is_group_allowed(cid))
@@ -603,6 +693,7 @@ class GuardEngine:
             wb.record_penalty(cid, uid, kind, until, reason)
 
     def _queue_review(self, msg: Message, trigger: str, reason: str) -> None:
+        self._assert_review_current()
         if wb := getattr(self.storage, "workbench", None):
             wb.queue_review(msg, trigger, reason)
 
@@ -615,6 +706,7 @@ class GuardEngine:
                 pass
 
     async def _accept_clean(self, bot: Any, msg: Message, gs: GroupSettings, *, is_edited: bool = False) -> None:
+        self._assert_review_current()
         self.record_clean_context(msg)
         if not gs.dry_run and not is_edited and self.automatic_enforcement_allowed(gs.chat_id):
             if ext := getattr(self, "community_extensions", None):
@@ -1911,6 +2003,15 @@ class GuardEngine:
         )
 
     async def handle_chat_member(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        with self.order.observing(update):
+            try:
+                self._assert_review_current()
+                await self._handle_chat_member(update,context)
+            except ReviewSuperseded:
+                # A newer real membership event won; never replay its predecessor.
+                return
+
+    async def _handle_chat_member(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         cm = update.chat_member
         if not cm or not cm.chat or cm.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return
@@ -2005,6 +2106,7 @@ class GuardEngine:
             elif remaining >= MIN_FINITE_RESTRICT_SECONDS:
                 try:
                     until = int(gs.antiraid_until)
+                    self._assert_review_current()
                     await context.bot.restrict_chat_member(cm.chat.id, user.id, permissions=MUTE_PERMS, until_date=until)
                     self._record_penalty(cm.chat.id, user.id, "mute", until, "应急反炸群")
                 except TelegramError:
@@ -2031,6 +2133,7 @@ class GuardEngine:
                 shadow = gs.dry_run or not self.automatic_enforcement_allowed(cm.chat.id)
                 if not shadow:
                     try:
+                        self._assert_review_current()
                         await context.bot.ban_chat_member(cm.chat.id, user.id, revoke_messages=True)
                         self.storage.inc_metric(cm.chat.id, "bans")
                         self.storage.inc_metric(cm.chat.id, "cas_bans")
@@ -2080,10 +2183,12 @@ class GuardEngine:
                 self._shadow_log(cm.chat.id, user.id, user.full_name, "captcha_join",
                                  "本群启用了入群验证", "临时禁言并发送验证题")
                 return
+            self._assert_review_current()
             if await self.captcha.start_challenge(context.bot, cm.chat.id, user):
                 return
         if not gs.dry_run and self.automatic_enforcement_allowed(cm.chat.id):
             if ext := getattr(self, "community_extensions", None):
+                self._assert_review_current()
                 await ext.on_join(context.bot, cm.chat, user)
 
     async def handle_service_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2119,11 +2224,7 @@ class GuardEngine:
         outage = self.mod_v22.ai_failure(cid, time.monotonic(), attempted=attempted_ai)
         # Preserve the exact failed first message. Layered review keeps its existing retry budget.
         if reserved_layered:
-            with self.storage.conn:
-                self.storage.conn.execute(
-                    "DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?",
-                    (cid, actor_id, msg.message_id),
-                )
+            self.storage.release_layered_review(cid,actor_id,msg.message_id,token=self._active_review_token())
         if outage.changed:
             await self._mod_notice(bot, gs, "AI 暂时不可用。确定性防护继续工作；已启用的基础关键词规则只标记复核，不自动处罚，网络恢复后切回。")
         if gs.local_rules_enabled:
@@ -2178,12 +2279,9 @@ class GuardEngine:
         if kind == "ai_conflict":
             self.storage.inc_metric(cid, "ai_errors")
         if reserved_first:
-            self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True)
+            self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True, token=self._active_review_token())
         if reserved_layered:
-            with self.storage.conn:
-                self.storage.conn.execute(
-                    "DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?",
-                    (cid,actor_id,msg.message_id))
+            self.storage.release_layered_review(cid,actor_id,msg.message_id,token=self._active_review_token())
         self.storage.log_action(cid, actor_id if not is_channel_speaker else None,
             actor_id if is_channel_speaker else None, str(profile.get("full_name") or actor_id),
             kind, 0, reason, xray.build_preview(), True)
@@ -2200,8 +2298,8 @@ class GuardEngine:
         if (not gs.dry_run and not is_edited and actor
                 and ((gs.first_message_only and not gs.layered_review_limit)
                      or (gs.layered_review_limit and msg.sender_chat))):
-            if self.storage.claim_first_message_review(msg.chat.id, actor.id, msg.message_id):
-                self.storage.finish_first_review(msg.chat.id, actor.id, msg.message_id, failed=True)
+            if self.storage.claim_first_message_review(msg.chat.id, actor.id, msg.message_id, token=self._active_review_token()):
+                self.storage.finish_first_review(msg.chat.id, actor.id, msg.message_id, failed=True, token=self._active_review_token())
         self.order.release()
         label = "关联频道" if kind == "linked" else "管理员身份"
         if not gs.dry_run:
@@ -2209,8 +2307,16 @@ class GuardEngine:
         await self._review_alert(bot, msg, kind, f"无法核实{label}，已暂停处置此消息")
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        async with self.order.turn(update.edited_message or update.message):
-            await self._select_message(update, context)
+        with self.order.observing(update) as obs:
+            async with self.order.turn(update.edited_message or update.message):
+                if obs and not obs.accepted:
+                    return
+                try:
+                    await self._select_message(update, context)
+                except ReviewSuperseded:
+                    token = self._active_review_token()
+                    self.storage.review_lifecycle.count_superseded(token)
+                    logger.info("旧审核安全跳过：群 %s，消息 %s", token.chat_id if token else "?", token.message_id if token else "?")
 
     async def _select_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         is_edited = update.edited_message is not None
@@ -2310,10 +2416,16 @@ class GuardEngine:
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                 return
 
+        if not self.review_current():
+            token = self._active_review_token()
+            if (token and not is_edited and not gs.dry_run and gs.first_message_only and not gs.layered_review_limit):
+                self.storage.pin_superseded_first(token)
+            self._assert_review_current()
         if ext := getattr(self, "community_extensions", None):
             if not gs.dry_run and self.automatic_enforcement_allowed(gs.chat_id):
                 if await ext.check_onboarding(context.bot, msg):
                     return
+        self._assert_review_current()
 
         actor_id = (
             msg.sender_chat.id
@@ -2357,7 +2469,7 @@ class GuardEngine:
                 return
 
         clean_count = (
-            self.storage.get_clean_count(msg.chat.id, user.id)
+            self.storage.get_session_clean_count(msg.chat.id, user.id)
             if (user and not is_channel_speaker)
             else 0
         )
@@ -2373,21 +2485,40 @@ class GuardEngine:
         reserved_first = False
         reserved_layered = False
 
-        if first_message_only and not is_edited and clean_count == 0:
-            if gs.dry_run:
-                review_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, 1)
-            else:
-                reserved_first = review_message = self.storage.claim_first_message_review(cid, actor_id, msg.message_id)
+        self._assert_review_current()
+        token = self._active_review_token()
+        generation = self.storage.review_lifecycle.generation(cid,actor_id)
+        if first_message_only and clean_count == 0:
+            if not is_edited and gs.dry_run:
+                review_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, 1,generation=generation)
+            elif not gs.dry_run:
+                if is_edited and token:
+                    # Transfer only the interrupted first ticket to its exact new revision.
+                    reserved_first = review_message = self.storage.claim_first_message_review(
+                        cid,actor_id,msg.message_id,token=token,replace_revision=True)
+                    if not reserved_first:
+                        reserved_first = review_message = self.storage.claim_first_message_review(
+                            cid,actor_id,msg.message_id,token=token)
+                elif not is_edited:
+                    reserved_first = review_message = self.storage.claim_first_message_review(cid, actor_id, msg.message_id,token=token)
         if layered_member:
             starter_message = False
             if not is_edited:
                 if gs.dry_run:
-                    starter_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, gs.layered_review_limit)
+                    starter_message = self.mod_v22.shadow_review(cid, actor_id, msg.message_id, gs.layered_review_limit,generation=generation)
                 else:
                     reserved_layered = starter_message = self.storage.claim_layered_review(
-                        cid, actor_id, msg.message_id, gs.layered_review_limit
+                        cid, actor_id, msg.message_id, gs.layered_review_limit,token=token
                     )
-            # Edits do not consume a slot; an edit that adds a link or attachment still qualifies.
+            elif token and not gs.dry_run:
+                reserved_layered = starter_message = self.storage.claim_layered_review(
+                    cid, actor_id, msg.message_id, gs.layered_review_limit, token=token,replace_revision=True
+                )
+                if not reserved_layered:
+                    reserved_layered = starter_message = self.storage.claim_layered_review(
+                        cid, actor_id, msg.message_id, gs.layered_review_limit, token=token
+                    )
+            # An edit replaces, never doubles, a starter slot; risk signals still qualify after the starter window.
             review_message = starter_message or bool(
                 xray.plain_urls or xray.hidden_links or xray.inline_buttons or xray.via_bot
                 or xray.external_reply or xray.forward_from or xray.special_payload
@@ -2411,13 +2542,17 @@ class GuardEngine:
             raise
         finally:
             if reserved_first:
-                self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=failed)
+                if token and not self.review_token_current(token):
+                    self.storage.interrupt_owned_first(token)
+                else:
+                    self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=failed,token=token)
 
     async def _moderate(
         self, context, msg, gs, xray, actor_id, clean_count, *, mod,
         is_edited, is_channel_speaker, first_message_only, layered_member,
         review_message, reserved_first, reserved_layered, cache_revision,
     ) -> None:
+        self._assert_review_current()
         user = msg.from_user
         cid = msg.chat.id
 
@@ -2538,6 +2673,7 @@ class GuardEngine:
                     else:
                         try:
                             until = int(time.time() + 60)
+                            self._assert_review_current()
                             await context.bot.restrict_chat_member(
                                 cid, user.id, permissions=MUTE_PERMS, until_date=until,
                             )
@@ -2625,6 +2761,7 @@ class GuardEngine:
                 logger.warning("本地图片识别暂时不可用")
         if not want_vision:
             image_data_url = None
+        self._assert_review_current()
         image_evidence = bool(signals and (signals.text or signals.qr))
         if await defer_stale(profile):
             return
@@ -2731,6 +2868,7 @@ class GuardEngine:
                     image_data_url=image_data_url,
                     allow_vision=gs.vision_enabled, chat_id=cid,
                 )
+                self._assert_review_current()
                 if verdict_conflicts(verdict):
                     raise AIContradiction("模型标签与风险评分矛盾")
                 if verdict.prompt_tokens or verdict.completion_tokens:
@@ -2748,7 +2886,14 @@ class GuardEngine:
                     self.storage.inc_metric(cid, "vision_checks")
                 if mod and self.mod_v22.ai_available(cid).changed:
                     await self._mod_notice(context.bot, gs, "AI 审核已恢复，已从基础规则降级模式自动切回。")
+            except ReviewSuperseded:
+                if attempted_ai:
+                    self.mod_v22.release_probe()
+                raise
             except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged) as exc:
+                if not self.review_current() and attempted_ai:
+                    self.mod_v22.release_probe()
+                self._assert_review_current()
                 await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
                     reserved_first=reserved_first,reserved_layered=reserved_layered,
                     is_channel_speaker=is_channel_speaker)
@@ -2758,6 +2903,9 @@ class GuardEngine:
                     self.mod_v22.release_probe()
                 raise
             except Exception as exc:
+                if not self.review_current() and attempted_ai:
+                    self.mod_v22.release_probe()
+                self._assert_review_current()
                 if self.audit_cache_revision(cid) != cache_revision:
                     if attempted_ai:
                         self.mod_v22.release_probe()
@@ -2768,7 +2916,7 @@ class GuardEngine:
                     self.storage.inc_metric(cid, "ai_errors")
                     logger.warning("AI 审核异常（%s）", format_safe_llm_error(exc))
                 if reserved_first:
-                    self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True)
+                    self.storage.finish_first_review(cid, actor_id, msg.message_id, failed=True, token=self._active_review_token())
                     self._queue_review(msg, "first_ai_failure", "首句 AI 审核失败，请人工核查")
                     await self._review_alert(
                         context.bot, msg, "ai", f"首句 AI 审核失败（{format_safe_llm_error(exc)}）"
@@ -2815,11 +2963,12 @@ class GuardEngine:
                     msg.chat.id, actor_id, msg.message_id, xray.normalized_text
                 )
                 if user and not is_channel_speaker and not gs.dry_run:
-                    self.storage.increment_clean_count(msg.chat.id, user.id)
+                    self.storage.increment_clean_count(msg.chat.id, user.id,token=self._active_review_token())
                 await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
                 return
             used_basic_rules = True
 
+        self._assert_review_current()
         if await defer_stale(profile):
             return
 
@@ -2915,6 +3064,7 @@ class GuardEngine:
                                 pure_verdict.completion_tokens,
                                 pure_verdict.cached_tokens,
                             )
+                        self._assert_review_current()
                         if verdict_conflicts(pure_verdict):
                             raise AIContradiction("纯内容裁决矛盾")
                         if (pure_verdict.is_spam and pure_verdict.score >= gs.spam_score
@@ -2922,12 +3072,16 @@ class GuardEngine:
                             self.spam_cache.remember(
                                 msg_fp, pure_verdict.score, pure_verdict.reason, revision=cache_revision
                             )
+                    except ReviewSuperseded:
+                        raise
                     except (AIContradiction, AIBudgetExceeded, AIReviewPolicyChanged) as exc:
+                        self._assert_review_current()
                         await self._defer_ai_policy(context,msg,gs,xray,actor_id,profile,exc=exc,
                             reserved_first=reserved_first,reserved_layered=reserved_layered,
                             is_channel_speaker=is_channel_speaker)
                         return
                     except Exception as exc:
+                        self._assert_review_current()
                         logger.debug(
                             "纯内容独立复核跳过（不写入共享缓存）: %s",
                             format_safe_llm_error(exc),
@@ -3019,7 +3173,7 @@ class GuardEngine:
         # Preserve clean counts only when the review did not fail.
         self.record_user_fragment(msg.chat.id, actor_id, msg.message_id, xray.normalized_text)
         if user and not is_channel_speaker and not ai_failed and not gs.dry_run and not negative_review:
-            self.storage.increment_clean_count(msg.chat.id, user.id)
+            self.storage.increment_clean_count(msg.chat.id, user.id,token=self._active_review_token())
         if effective_score < 40:
             await self._accept_clean(context.bot, msg, gs, is_edited=is_edited)
         else:
@@ -3043,6 +3197,7 @@ class GuardEngine:
             return
 
         log_chat = await self.resolve_log_chat(bot, gs)
+        self._assert_review_current()
         if not log_chat:
             return
 
@@ -3092,6 +3247,7 @@ class GuardEngine:
         retry_requester: int | None = None,
         retry_revalidate: Any = None,
     ) -> Optional[str]:
+        self._assert_review_current()
         chat = msg.chat
         user = msg.from_user
         is_channel_speaker = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
@@ -3117,6 +3273,7 @@ class GuardEngine:
         now = time.time()
         preview = xray.build_preview()
         def may_act():
+            self._assert_review_current()
             return (cache_revision is None or self.audit_cache_revision(chat.id) == cache_revision) and self.automatic_enforcement_allowed(chat.id) and (
                 not exact_sample or self.storage.moderation.enabled(chat.id, "sample_enforcement")
             )
@@ -3178,6 +3335,8 @@ class GuardEngine:
         if (not exact_sample and action == "ban" and not tier_cfg.get("escalation")
                 and now - self.recently_banned.get(dedup_key, 0) < 10):
             try:
+                if not may_act():
+                    return
                 await self.moderation_rate.call(
                     chat.id, lambda: bot.delete_message(chat.id, msg.message_id),
                     revalidate=retry_proof.validate,
@@ -3197,7 +3356,7 @@ class GuardEngine:
         ban_ok = False
         mute_ok = False
         if action == "warn":
-            if (exact_sample or cache_revision is not None) and not may_act():
+            if not may_act():
                 return "本群已暂停，未发送提醒"
             try:
                 note_sample(warned="uncertain")
@@ -3239,6 +3398,8 @@ class GuardEngine:
             for mid in (msg.message_id, *sorted(to_delete - {msg.message_id})):
                 if not may_act():
                     break
+                if mid != msg.message_id and not self.storage.review_lifecycle.extra_current(self._active_review_token(),mid):
+                    continue
                 try:
                     note_sample(deleted="uncertain")
                     deleted = await self.moderation_rate.call(
@@ -3372,6 +3533,7 @@ class GuardEngine:
         )
 
         target_log_chat = await self.resolve_log_chat(bot, gs)
+        self._assert_review_current()
         if target_log_chat:
             text = (
                 f"{status_badge}\n"

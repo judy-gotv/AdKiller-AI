@@ -563,7 +563,7 @@ class SampleActions:
         if not self.engine.llm.is_configured:
             return "⚠️ 未配置 AI，未确认广告，不执行处罚。"
         channel = getattr(msg, "sender_chat", None)
-        clean = 0 if channel else self.engine.storage.get_clean_count(cid, msg.from_user.id)
+        clean = 0 if channel else self.engine.storage.get_session_clean_count(cid, msg.from_user.id)
         xray = extract_xray(msg, is_edited=bool(msg.edit_date))
         from .moderation_v22 import pilot_moderation
         mod = pilot_moderation(self.engine, cid)

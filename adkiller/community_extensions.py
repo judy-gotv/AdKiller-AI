@@ -232,7 +232,7 @@ class CommunityExtensions:
         if member is None or member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
             return False
         # Re-check after yielding; an acknowledgement in parallel must take effect.
-        if not self.onboarding_pending(chat, user.id):
+        if not self.onboarding_pending(chat, user.id) or not getattr(self.engine,"review_current",lambda: True)():
             return False
         try:
             await bot.delete_message(chat, msg.message_id)

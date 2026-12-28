@@ -114,6 +114,10 @@ class ModerationV22:
             );
             CREATE INDEX IF NOT EXISTS mv22_runs_chat ON mv22_sample_runs(chat, id);
         """)
+        shadow_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(mv22_shadow_review)")}
+        if "session_generation" not in shadow_cols:
+            self.conn.execute("ALTER TABLE mv22_shadow_review ADD COLUMN session_generation INTEGER NOT NULL DEFAULT 0")
+        self.conn.commit()
 
     def settings(self, cid: int) -> dict[str, int]:
         config = {key: v[0] for key, v in _CONFIG.items()}
@@ -209,14 +213,14 @@ class ModerationV22:
                 self.conn.execute("INSERT INTO mv22_strikes VALUES (?,?,?,?,?)", (cid, uid, mid, now, action))
             return action
 
-    def shadow_review(self, cid: int, uid: int, mid: int, limit: int) -> bool:
+    def shadow_review(self, cid: int, uid: int, mid: int, limit: int, *, generation: int = 0) -> bool:
         now = time.time()
         with self.conn:
             self.conn.execute("DELETE FROM mv22_shadow_review WHERE reviewed<?", (now - 7 * 86400,))
             return bool(self.conn.execute(
-                "INSERT OR IGNORE INTO mv22_shadow_review "
-                "SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM mv22_shadow_review WHERE chat=? AND uid=?)<?",
-                (cid, uid, mid, now, cid, uid, limit),
+                "INSERT OR IGNORE INTO mv22_shadow_review(chat,uid,mid,reviewed,session_generation) "
+                "SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM mv22_shadow_review WHERE chat=? AND uid=? AND session_generation=?)<?",
+                (cid, uid, mid, now, generation, cid, uid, generation, limit),
             ).rowcount)
 
     def clear_ai_backoff(self) -> None:

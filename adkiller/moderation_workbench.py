@@ -625,6 +625,8 @@ async def observe_workbench_message(update, context) -> None:
     """Run before moderation; an edited message invalidates previous exact-text previews."""
     msg = update.effective_message
     w = _service(context)
+    if not getattr(w.engine,"review_current",lambda: True)():
+        return
     samples = context.application.bot_data.get("sample_actions")
     if samples and msg and msg.chat.type in GROUPS:
         samples.observe(msg)

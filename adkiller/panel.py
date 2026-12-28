@@ -543,6 +543,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
     err_note = f" | AI异常 {m['ai_errors']}" if m.get("ai_errors") else ""
     reviews = engine.storage.first_review_summary(gs.chat_id)
     cap_counts = engine.storage.captcha_summary(gs.chat_id)
+    lifecycle = engine.storage.review_lifecycle.summary(gs.chat_id)
 
     text = (
         f"🛡 {__app_name_cn__} v{__version__} 管理面板\n"
@@ -554,6 +555,8 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
         f"• CAS 黑库：{engine.cas.status() if gs.cas_enabled else '本群关闭'}\n"
         f"• 本群今日 CAS 请求：成功 {m['cas_successes']} / 失败 {m['cas_errors']}\n"
         f"• 首句审核（0.2.4 起累计）：进行中 {reviews['pending']} / 完成 {reviews['done']} / 失败 {reviews['failed']} / 中断 {reviews['interrupted']}\n"
+        f"• 重新入群审核：已重新计入新人 {lifecycle['session_resets']} 次（历史正常次数保留）\n"
+        f"• 编辑与会话保护：已自动跳过旧审核 {lifecycle['superseded_reviews']} 次 / 旧或重复更新 {lifecycle['stale_updates']} 次\n"
         f"• 入群验证（0.2.6 起累计）：待验证 {cap_counts['pending']} / 重启恢复 {cap_counts.get('recovered', 0)} / 安全跳过 {cap_counts.get('stale', 0)} / 异常未确认 {cap_counts.get('uncertain', 0)}\n"
         f"• 验证通过 {cap_counts.get('verified', 0)} / 超时已软踢并解除封禁 {cap_counts.get('timeout', 0)}\n"
         f"  重启恢复只保留可核实答题，超时不踢出，原禁言自然到期。\n"

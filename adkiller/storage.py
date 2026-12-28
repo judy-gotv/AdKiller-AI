@@ -12,6 +12,7 @@ from typing import Optional
 
 from .addons_store import AddonStore
 from .appeals import ModerationStore
+from .review_lifecycle import ReviewLifecycle
 
 LAYERED_REVIEW_LIMITS = (3, 5, 10)
 
@@ -66,6 +67,7 @@ class Storage:
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self._init_schema()
         self._migrate_schema()
+        self.review_lifecycle = ReviewLifecycle(self.conn)
         self.addons = AddonStore(self.conn)
         self.moderation = ModerationStore(self.conn)
         if os.name != "nt":
@@ -296,6 +298,26 @@ class Storage:
         for name, ddl in (("first_message_id", "INTEGER"), ("first_review_status", "TEXT")):
             if name not in user_cols:
                 self.conn.execute(f"ALTER TABLE user_stats ADD COLUMN {name} {ddl}")
+        # Preserve lifetime reputation and old review statistics; initialize the
+        # unobserved legacy session with its existing clean count.
+        if "session_clean_count" not in user_cols:
+            self.conn.execute("ALTER TABLE user_stats ADD COLUMN session_clean_count INTEGER NOT NULL DEFAULT 0")
+            self.conn.execute("UPDATE user_stats SET session_clean_count=clean_count")
+        for name, ddl in (
+            ("session_generation", "INTEGER NOT NULL DEFAULT 0"),
+            ("membership_state", "TEXT NOT NULL DEFAULT ''"),
+            ("membership_event_at", "REAL NOT NULL DEFAULT 0"),
+            ("membership_event_id", "INTEGER NOT NULL DEFAULT -1"),
+            ("session_join_at", "REAL NOT NULL DEFAULT 0"),
+            ("session_join_update_id", "INTEGER NOT NULL DEFAULT -1"),
+            ("first_review_revision", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in user_cols:
+                self.conn.execute(f"ALTER TABLE user_stats ADD COLUMN {name} {ddl}")
+        layer_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(layered_review_slots)")}
+        for name, ddl in (("session_generation", "INTEGER NOT NULL DEFAULT 0"), ("review_revision", "TEXT NOT NULL DEFAULT ''")):
+            if name not in layer_cols:
+                self.conn.execute(f"ALTER TABLE layered_review_slots ADD COLUMN {name} {ddl}")
         cap_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(pending_captchas)")}
         for name, ddl in (("mute_until", "INTEGER NOT NULL DEFAULT 0"),
                           ("issued_at", "REAL NOT NULL DEFAULT 0"),
@@ -719,28 +741,75 @@ class Storage:
         return int(row["c"]) if row else 0
 
     # ---- Clean message stats ----
-    def claim_first_message_review(self, chat_id: int, user_id: int, message_id: int) -> bool:
-        """Pin one original message. No later message may replace a failed or pending review."""
+    def claim_first_message_review(self, chat_id: int, user_id: int, message_id: int, *, token=None,
+                                   replace_revision: bool = False) -> bool:
+        """Pin one original message in this membership epoch.
+
+        Only a newer observed edit of the very same pinned message can take
+        ownership of an interrupted first-review ticket.
+        """
+        if token is not None and not self.review_lifecycle.current(token):
+            return False
+        revision = token.revision if token else ""
+        generation = token.session_generation if token else self.review_lifecycle.generation(chat_id,user_id)
         with self.conn:
+            if replace_revision and token:
+                return self.conn.execute("""
+                    UPDATE user_stats SET first_review_status='pending',first_message_reviewed=0,first_review_revision=?
+                    WHERE chat_id=? AND user_id=? AND session_generation=?
+                      AND first_message_id=? AND first_review_status='interrupted'
+                      AND first_review_revision<>?
+                    """, (revision,chat_id,user_id,generation,message_id,revision)).rowcount == 1
             result = self.conn.execute(
                 """
-                INSERT INTO user_stats (chat_id, user_id, first_seen_at, first_message_id, first_review_status)
-                VALUES (?, ?, ?, ?, 'pending')
+                INSERT INTO user_stats (chat_id, user_id, first_seen_at, first_message_id, first_review_status,first_review_revision)
+                VALUES (?, ?, ?, ?, 'pending',?)
                 ON CONFLICT(chat_id, user_id) DO UPDATE
-                SET first_message_id = excluded.first_message_id, first_review_status = 'pending'
-                WHERE clean_count = 0 AND first_message_reviewed = 0 AND first_message_id IS NULL
+                SET first_message_id = excluded.first_message_id, first_review_status = 'pending',
+                    first_review_revision=excluded.first_review_revision
+                WHERE session_clean_count = 0 AND first_message_reviewed = 0 AND first_message_id IS NULL
+                    AND session_generation=? AND membership_state<>'outside'
                 """,
-                (chat_id, user_id, time.time(), message_id),
+                (chat_id, user_id, time.time(), message_id,revision,generation),
             )
         return result.rowcount == 1
 
-    def finish_first_review(self, chat_id: int, user_id: int, message_id: int, *, failed: bool) -> None:
+    def pin_superseded_first(self, token) -> None:
+        if not self.review_lifecycle.superseded_in_same_session(token):
+            return
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO user_stats(chat_id,user_id,first_seen_at,first_message_id,first_review_status,first_review_revision)
+                VALUES(?,?,?,?,'interrupted',?)
+                ON CONFLICT(chat_id,user_id) DO UPDATE SET first_message_id=excluded.first_message_id,
+                    first_review_status='interrupted',first_review_revision=excluded.first_review_revision
+                WHERE session_generation=? AND session_clean_count=0 AND first_message_reviewed=0
+                    AND first_message_id IS NULL
+                """, (token.chat_id,token.actor_id,time.time(),token.message_id,token.revision,token.session_generation))
+
+    def finish_first_review(self, chat_id: int, user_id: int, message_id: int, *, failed: bool, token=None) -> None:
+        if token is not None and not self.review_lifecycle.current(token):
+            return
         with self.conn:
             self.conn.execute(
                 """UPDATE user_stats SET first_review_status=?, first_message_reviewed=?
-                   WHERE chat_id=? AND user_id=? AND first_message_id=? AND first_review_status='pending'""",
-                ("failed" if failed else "done", int(not failed), chat_id, user_id, message_id),
+                   WHERE chat_id=? AND user_id=? AND first_message_id=? AND first_review_status='pending'
+                     AND (? IS NULL OR (session_generation=? AND first_review_revision=?))""",
+                ("failed" if failed else "done",int(not failed),chat_id,user_id,message_id,
+                 token.session_generation if token else None,token.session_generation if token else None,
+                 token.revision if token else ""),
             )
+
+    def interrupt_owned_first(self, token) -> None:
+        """Retire only this revision's pinned review, even if its proof was evicted."""
+        if token is None:
+            return
+        with self.conn:
+            self.conn.execute("""
+                UPDATE user_stats SET first_review_status='interrupted'
+                WHERE chat_id=? AND user_id=? AND session_generation=? AND first_message_id=?
+                  AND first_review_revision=? AND first_review_status='pending'
+                """, (token.chat_id,token.actor_id,token.session_generation,token.message_id,token.revision))
 
     def mark_interrupted_reviews(self) -> int:
         """Called once before starting the single polling process. Never store raw messages."""
@@ -766,28 +835,50 @@ class Storage:
         if chat_id is not None:
             where += " AND chat_id=?"
             args = (chat_id,)
-        for row in self.conn.execute(
-            "SELECT first_review_status, COUNT(*) FROM user_stats" + where + " GROUP BY first_review_status", args
-        ):
-            if row[0] in counts:
-                counts[row[0]] = int(row[1])
+        for table in ("user_stats", "review_session_history"):
+            for row in self.conn.execute(
+                f"SELECT first_review_status, COUNT(*) FROM {table}" + where + " GROUP BY first_review_status", args
+            ):
+                if row[0] in counts:
+                    counts[row[0]] += int(row[1])
         return counts
 
-    def claim_layered_review(self, chat_id: int, user_id: int, message_id: int, limit: int) -> bool:
-        """Atomically reserve a distinct starter message, before any model request."""
-        result = self.conn.execute(
-            """
-            INSERT OR IGNORE INTO layered_review_slots (chat_id, user_id, message_id)
-            SELECT ?, ?, ?
-            WHERE (SELECT COUNT(*) FROM layered_review_slots WHERE chat_id=? AND user_id=?) < ?
-              AND COALESCE(
-                (SELECT clean_count FROM user_stats WHERE chat_id=? AND user_id=?), 0
-              ) < ?
-            """,
-            (chat_id, user_id, message_id, chat_id, user_id, limit, chat_id, user_id, limit),
-        )
-        self.conn.commit()
+    def claim_layered_review(self, chat_id: int, user_id: int, message_id: int, limit: int, *, token=None,
+                             replace_revision: bool = False) -> bool:
+        """Reserve a distinct starter message in the current membership epoch."""
+        if token is not None and not self.review_lifecycle.current(token):
+            return False
+        generation = token.session_generation if token else self.review_lifecycle.generation(chat_id,user_id)
+        revision = token.revision if token else ""
+        with self.conn:
+            if replace_revision and token:
+                return self.conn.execute("""
+                    UPDATE layered_review_slots SET review_revision=?
+                    WHERE chat_id=? AND user_id=? AND message_id=? AND session_generation=? AND review_revision<>?
+                    """, (revision,chat_id,user_id,message_id,generation,revision)).rowcount == 1
+            result = self.conn.execute(
+                """
+                INSERT OR IGNORE INTO layered_review_slots(chat_id,user_id,message_id,session_generation,review_revision)
+                SELECT ?, ?, ?, ?, ?
+                WHERE (SELECT COUNT(*) FROM layered_review_slots WHERE chat_id=? AND user_id=? AND session_generation=?) < ?
+                  AND COALESCE(
+                    (SELECT session_clean_count FROM user_stats WHERE chat_id=? AND user_id=?), 0
+                  ) < ?
+                """,
+                (chat_id,user_id,message_id,generation,revision,chat_id,user_id,generation,limit,chat_id,user_id,limit),
+            )
         return result.rowcount == 1
+
+    def release_layered_review(self, chat_id: int, user_id: int, message_id: int, *, token=None) -> None:
+        """A stale failing review cannot release a newer version's slot."""
+        if token is not None and not self.review_lifecycle.current(token):
+            return
+        with self.conn:
+            self.conn.execute("""
+                DELETE FROM layered_review_slots WHERE chat_id=? AND user_id=? AND message_id=?
+                AND (? IS NULL OR (session_generation=? AND review_revision=?))
+                """, (chat_id,user_id,message_id,token.session_generation if token else None,
+                       token.session_generation if token else None,token.revision if token else ""))
 
     def get_clean_count(self, chat_id: int, user_id: int) -> int:
         row = self.conn.execute(
@@ -796,17 +887,30 @@ class Storage:
         ).fetchone()
         return int(row["clean_count"]) if row else 0
 
-    def increment_clean_count(self, chat_id: int, user_id: int) -> int:
+    def get_session_clean_count(self, chat_id: int, user_id: int) -> int:
+        row = self.conn.execute(
+            "SELECT session_clean_count FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id,user_id)
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def increment_clean_count(self, chat_id: int, user_id: int, *, token=None) -> int:
         now = time.time()
-        self.conn.execute(
-            """
-            INSERT INTO user_stats (chat_id, user_id, clean_count, first_seen_at)
-            VALUES (?, ?, 1, ?)
-            ON CONFLICT(chat_id, user_id) DO UPDATE SET clean_count = clean_count + 1
-            """,
-            (chat_id, user_id, now),
-        )
-        self.conn.commit()
+        if token is not None and not self.review_lifecycle.current(token):
+            return self.get_clean_count(chat_id,user_id)
+        with self.conn:
+            if token and not self.conn.execute("""
+                UPDATE review_message_revision SET credited=1 WHERE chat_id=? AND message_id=?
+                AND revision=? AND credited=0 AND invalidated=0
+                """, (chat_id,token.message_id,token.revision)).rowcount:
+                return self.get_clean_count(chat_id,user_id)
+            self.conn.execute(
+                """
+                INSERT INTO user_stats (chat_id, user_id, clean_count, session_clean_count, first_seen_at)
+                VALUES (?, ?, 1, 1, ?)
+                ON CONFLICT(chat_id, user_id) DO UPDATE SET clean_count=clean_count+1,session_clean_count=session_clean_count+1
+                """,
+                (chat_id, user_id, now),
+            )
         return self.get_clean_count(chat_id, user_id)
 
     # ---- Metrics & Token Usage ----

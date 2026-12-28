@@ -1,7 +1,8 @@
 """Keep the Telegram delivery order through command handling and first-message selection."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from typing import Any, Awaitable
 from weakref import WeakValueDictionary
 
@@ -14,6 +15,8 @@ class MessageOrder(BaseUpdateProcessor):
         super().__init__(max_concurrent_updates=32)
         self._locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()
         self._active: dict[asyncio.Task, asyncio.Lock] = {}
+        self.observe = None
+        self._observation = ContextVar("review_observation", default=None)
 
     async def initialize(self) -> None:
         pass
@@ -44,7 +47,27 @@ class MessageOrder(BaseUpdateProcessor):
         if lock is not None:
             lock.release()
 
+    def observation(self):
+        item = self._observation.get()
+        return item[1] if item and item[0] is asyncio.current_task() else None
+
+    @contextmanager
+    def observing(self, update):
+        # The dispatcher observes an edit/member event BEFORE per-sender locking,
+        # group-0 handlers, identity lookups, and AI awaits.
+        current = self.observation()
+        if current is not None:
+            yield current
+            return
+        obs = self.observe(update) if self.observe is not None else None
+        token = self._observation.set((asyncio.current_task(), obs))
+        try:
+            yield obs
+        finally:
+            self._observation.reset(token)
+
     async def do_process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
         msg = (update.message or update.edited_message) if isinstance(update, Update) else None
-        async with self.turn(msg):
-            await coroutine
+        with self.observing(update):
+            async with self.turn(msg):
+                await coroutine
