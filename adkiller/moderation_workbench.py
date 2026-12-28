@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 
+from .module_roles import module_allowed
 from .appeals import MAX_AGE, can_retry_notice, delivery_label
 from .workbench_store import MAX_BATCH, PAGE, WorkbenchStore, _target, _ts, now
 
@@ -74,6 +75,10 @@ async def _member(bot, cid: int, uid: int):
         return None
 
 
+def _batch_module(kind):
+    return "appeal" if kind == "allow" else "config" if kind == "reset" else "review"
+
+
 class Workbench:
     def __init__(self, engine):
         self.engine = engine
@@ -88,10 +93,12 @@ class Workbench:
                     WHERE state='executing'"""
             )
 
-    async def admin(self, bot, cid: int, uid: int, *, delete=False, restrict=False) -> bool:
+    async def admin(self, bot, cid: int, uid: int, *, delete=False, restrict=False, module="review") -> bool:
         if not available(self.engine, cid):
             return False
-        return _human_admin(await _member(bot, cid, uid), delete=delete, restrict=restrict)
+        member = await _member(bot, cid, uid)
+        return _human_admin(member, delete=delete, restrict=restrict) and await module_allowed(
+            self.engine, bot, cid, uid, module, member=member, require_delete=delete, require_restrict=restrict)
 
     async def can_target(self, bot, cid: int, uid: int) -> bool:
         if uid < 0:
@@ -106,7 +113,7 @@ class Workbench:
         return bool(member and member.status not in {"administrator", "creator"}
                     and not getattr(getattr(member, "user", None), "is_bot", True))
 
-    async def notify(self, bot, cid: int, text: str, action_rows, *, exclude=0, restrict=False, delete=False):
+    async def notify(self, bot, cid: int, text: str, action_rows, *, exclude=0, restrict=False, delete=False, module="review"):
         try:
             admins = await bot.get_chat_administrators(cid)
         except TelegramError:
@@ -116,6 +123,8 @@ class Workbench:
         bound = self.engine.get_group_settings(cid).log_chat_id
         users.sort(key=lambda uid: uid != bound)
         for uid in users:
+            if not await module_allowed(self.engine, bot, cid, uid, module, require_delete=delete, require_restrict=restrict):
+                continue
             try:
                 await bot.send_message(uid, text, reply_markup=_kb(action_rows))
                 return True
@@ -123,18 +132,24 @@ class Workbench:
                 continue
         return False
 
-    def build_home(self, cid: int):
+    def build_home(self, cid: int, *, review=True, appeal=True, config=True):
         dup = self.engine.storage.moderation.enabled(cid, "v22_dupes")
         off = self.engine.storage.moderation.enabled(cid, "v22_reports_off")
         group = self.engine.get_group_settings(cid)
-        return f"🛡 审核工作台 · {group.chat_title or cid}\n查看待审、申诉、处罚记录。举报次数不会自动触发处罚。", _kb([
-            [_btn("待审消息 / 举报", "reports", cid, 0), _btn("待处理申诉", "appeals", cid, 0)],
-            [_btn("近期审核记录", "logs", cid, 0), _btn("活跃处罚", "penalties", cid, 0)],
-            [_btn("相同广告待清理", "dupes", cid), _btn("双人审批", "batches", cid)],
-            [_btn("批量操作入口", "bulk", cid)],
-            [_btn(f"群友举报：{'关' if off else '开'}", "togrpt", cid),
-             _btn(f"副本跟踪：{'开' if dup else '关'}", "togdup", cid)],
-        ])
+        rows = []
+        if review:
+            rows.extend([
+                [_btn("待审消息 / 举报", "reports", cid, 0)],
+                [_btn("近期审核记录", "logs", cid, 0), _btn("活跃处罚", "penalties", cid, 0)],
+                [_btn("相同广告待清理", "dupes", cid)],
+                [_btn(f"群友举报：{'关' if off else '开'}", "togrpt", cid),
+                 _btn(f"副本跟踪：{'开' if dup else '关'}", "togdup", cid)],
+            ])
+        if appeal:
+            rows.append([_btn("待处理申诉", "appeals", cid, 0)])
+        if review or appeal or config:
+            rows.extend([[_btn("双人审批", "batches", cid)], [_btn("批量操作入口", "bulk", cid)]])
+        return f"🛡 审核工作台 · {group.chat_title or cid}\n查看已授权模块；举报次数不会自动触发处罚。", _kb(rows)
 
     def build_reports(self, cid: int, offset: int):
         items = self.store.get_reports(cid, offset)
@@ -249,8 +264,8 @@ class Workbench:
         return ("🗑 相同广告副本\n只匹配已确认广告的完全相同文本。先检查原消息；批次只删除，不封禁。"
                 if rows else "🗑 没有可预览的相同文本副本。"), _kb(rows + [_back(cid)])
 
-    def build_batches(self, cid: int):
-        rows = self.store.active_batches(cid)
+    def build_batches(self, cid: int, modules=("review","appeal","config")):
+        rows = [r for r in self.store.active_batches(cid) if _batch_module(r["kind"]) in modules]
         state = {"pending": "待第二人", "executing": "执行中", "done": "完成", "partial": "需核对",
                  "interrupted": "已中断需核对", "cancelled": "已撤回"}
         buttons = [[_btn(f"{state.get(r['state'],r['state']) if r['expires']>now() or r['state']!='pending' else '已过期'} · "
@@ -314,6 +329,9 @@ class Workbench:
             await q.answer("待审项已处理、已过期或消息改过。", show_alert=True)
             return
         if not delete:
+            if not await self.admin(bot, cid, uid):
+                await q.answer("审核权限已变化。", show_alert=True)
+                return
             if not self.store.transition(cid, mid, "open", "dismissed", uid, row["snapshot"]):
                 await q.answer("待审项已变更。", show_alert=True)
                 return
@@ -323,6 +341,9 @@ class Workbench:
                 return
             if not await self.can_target(bot, cid, row["target"]):
                 await q.answer("发送者受保护或无法核实，未删除。", show_alert=True)
+                return
+            if not await self.admin(bot, cid, uid, delete=True):
+                await q.answer("审核权限已变化。", show_alert=True)
                 return
             if not self.store.transition(cid, mid, "open", "resolving", uid, row["snapshot"]):
                 await q.answer("待审项已变更。", show_alert=True)
@@ -352,7 +373,7 @@ class Workbench:
 
     async def _release_penalty(self, bot, q, cid: int, uid: int, action: str, token: str):
         kind = "mute" if action == "unmute" else "ban"
-        if not await self.admin(bot, cid, uid, restrict=True):
+        if not await self.admin(bot, cid, uid, restrict=True, module="appeal" if kind == "ban" else "review"):
             await q.answer("没有实时的本群解封权限。", show_alert=True)
             return
         row = self.store.conn.execute(
@@ -367,6 +388,9 @@ class Workbench:
         try:
             # Check the exact recording again after asynchronous chat lookups to reject stale buttons.
             group = await bot.get_chat(cid) if kind == "mute" and status_is_current else None
+            if not await self.admin(bot, cid, uid, restrict=True, module="appeal" if kind == "ban" else "review"):
+                await q.answer("模块权限已变化。", show_alert=True)
+                return
             p = self.store.penalty(cid, target, kind)
             if not status_is_current or not p or p["token"] != token:
                 await q.answer("Telegram 当前处罚和记录不吻合，未修改。", show_alert=True)
@@ -389,7 +413,7 @@ class Workbench:
     async def batch_preview(self, bot, q, cid: int, uid: int, kind: str, ref=0):
         need_delete = kind == "clean"
         need_restrict = not need_delete
-        if not await self.admin(bot, cid, uid, delete=need_delete, restrict=need_restrict):
+        if not await self.admin(bot, cid, uid, delete=need_delete, restrict=need_restrict, module=_batch_module(kind)):
             await q.answer("当前没有此批次所需的本群权限。", show_alert=True)
             return
         if kind in {"ban", "clean"} and self.engine.get_group_settings(cid).dry_run:
@@ -432,6 +456,9 @@ class Workbench:
         if not payload or (kind in {"ban", "allow"} and len(payload) < 2):
             await q.answer("没有足够的可操作候选；单条请从对应记录进入。", show_alert=True)
             return
+        if not await self.admin(bot, cid, uid, delete=need_delete, restrict=need_restrict, module=_batch_module(kind)):
+            await q.answer("模块权限已变化。", show_alert=True)
+            return
         await _edit(q, self.render_batch(self.store.new_batch(cid, kind, payload, uid)))
 
     def rules_snapshot(self, cid):
@@ -443,10 +470,12 @@ class Workbench:
         cid, kind = r["chat_id"], r["kind"]
         payload = json.loads(r["payload"])
         async def still_permitted():
-            opts = {"delete": kind == "clean", "restrict": kind != "clean"}
+            opts = {"delete": kind == "clean", "restrict": kind != "clean", "module": _batch_module(kind)}
             if not await self.admin(bot, cid, approver, **opts):
                 return False
             if not await self.admin(bot, cid, r["proposer"], **opts):
+                return False
+            if not await self.admin(bot, cid, approver, **opts):
                 return False
             if kind in {"ban", "clean"} and self.engine.get_group_settings(cid).dry_run:
                 return False
@@ -546,6 +575,9 @@ class Workbench:
         if not row:
             await q.answer("此审批不存在。", show_alert=True)
             return
+        if not await self.admin(bot, cid, uid, module=_batch_module(row["kind"])):
+            await q.answer("没有该批次模块权限。", show_alert=True)
+            return
         if action == "batch":
             await _edit(q, self.render_batch(row))
             return
@@ -555,7 +587,7 @@ class Workbench:
                 return
         else:
             need_delete = row["kind"] == "clean"
-            opts = {"delete": need_delete, "restrict": not need_delete}
+            opts = {"delete": need_delete, "restrict": not need_delete, "module": _batch_module(row["kind"])}
             if not await self.admin(bot, cid, uid, **opts):
                 await q.answer("当前没有此审批所需的本群权限。", show_alert=True)
                 return
@@ -774,14 +806,31 @@ async def handle_workbench_callback(update, context) -> None:
     if not ((chat.type == "private" and chat.id == uid) or (chat.type in GROUPS and chat.id == cid and action == "home")):
         await q.answer("请在自己的机器人私聊打开。", show_alert=True)
         return
-    if not await w.admin(context.bot, cid, uid):
-        await q.answer("工作台未启用，或你没有当前的本群审核权限。", show_alert=True)
-        return
     value = rest[0] if rest else ""
+    modules = set()
+    if action in {"home", "bulk", "batches"}:
+        for module in ("review", "appeal", "config"):
+            if await w.admin(context.bot, cid, uid, restrict=module != "review", module=module):
+                modules.add(module)
+    else:
+        module = "review"
+        if action in {"appeals","appeal","prevallow","unban"}:
+            module = "appeal"
+        elif action == "prevreset":
+            module = "config"
+        elif action in {"batch","request","approve","cancel","remove"}:
+            row = w.store.batch(cid, value[:16])
+            if row:
+                module = _batch_module(row["kind"])
+        if await w.admin(context.bot, cid, uid, restrict=module == "appeal", module=module):
+            modules.add(module)
+    if not modules:
+        await q.answer("工作台未启用，或你没有当前的本群模块权限。", show_alert=True)
+        return
     idx = min(int(value), 2**63 - 1) if re.fullmatch("[0-9]{1,19}", value) else 0
     offset = min(idx, 500)
     if action == "home":
-        view = w.build_home(cid)
+        view = w.build_home(cid, review="review" in modules, appeal="appeal" in modules, config="config" in modules)
         if chat.type != "private":
             try:
                 await context.bot.send_message(uid, view[0], reply_markup=view[1])
@@ -798,7 +847,7 @@ async def handle_workbench_callback(update, context) -> None:
     elif action in {"qdelete","dismiss"}:
         await w.review_report(context.bot, q, cid, idx, uid, action == "qdelete")
     elif action in {"appeals", "appeal"}:
-        if not await w.admin(context.bot, cid, uid, restrict=True):
+        if not await w.admin(context.bot, cid, uid, restrict=True, module="appeal"):
             await q.answer("只有具备限制成员权限的群管理员可查看申诉。", show_alert=True)
             return
         await _edit(q, w.build_appeals(cid, offset) if action == "appeals" else w.build_appeal(cid, value))
@@ -818,14 +867,16 @@ async def handle_workbench_callback(update, context) -> None:
     elif action == "dupes":
         await _edit(q, w.build_dupes(cid))
     elif action == "batches":
-        await _edit(q, w.build_batches(cid))
+        await _edit(q, w.build_batches(cid, modules))
     elif action == "bulk":
-        await _edit(q, (
-            "👥 批量操作 · 发起、预览、另一名管理员批准\n逐项查看群内证据。举报数量不会自动产生处罚。",
-            _kb([[_btn("预览批量封禁（近期举报）", "prevban", cid)],
-                 [_btn("预览批量解封（待审申诉）", "prevallow", cid)],
-                 [_btn("预览重置三项审核规则", "prevreset", cid)], _back(cid)]),
-        ))
+        rows = []
+        if "review" in modules:
+            rows.append([_btn("预览批量封禁（近期举报）", "prevban", cid)])
+        if "appeal" in modules:
+            rows.append([_btn("预览批量解封（待审申诉）", "prevallow", cid)])
+        if "config" in modules:
+            rows.append([_btn("预览重置三项审核规则", "prevreset", cid)])
+        await _edit(q, ("👥 批量操作 · 发起、预览、另一名管理员批准", _kb(rows + [_back(cid)])))
     elif action in {"copies", "prevban", "prevallow", "prevreset"}:
         kind = "clean" if action == "copies" else action[4:]
         await w.batch_preview(context.bot, q, cid, uid, kind, idx)

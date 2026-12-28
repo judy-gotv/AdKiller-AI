@@ -18,6 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import TelegramError
 
+from .module_roles import module_allowed
 from .rules import evaluate_basic_rules
 from .xray import MessageXRay, normalize_and_detect_obfuscation
 
@@ -614,7 +615,7 @@ def _samples(engine, cid: int, note: str = ""):
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
-async def _authorized(engine, bot, cid, sender) -> bool:
+async def _authorized(engine, bot, cid, sender, module="review") -> bool:
     if not (
         -(1 << 63) <= cid < 0 and sender and not getattr(sender, "is_bot", False)
         and engine.storage.has_group(cid) and engine.is_group_allowed(cid)
@@ -627,7 +628,7 @@ async def _authorized(engine, bot, cid, sender) -> bool:
     return (
         member.status == ChatMemberStatus.OWNER
         or (member.status == ChatMemberStatus.ADMINISTRATOR and bool(getattr(member, "can_restrict_members", False)))
-    )
+    ) and await module_allowed(engine, bot, cid, sender.id, module, member=member, require_restrict=True)
 
 
 async def handle_start(update, context) -> bool:
@@ -660,7 +661,8 @@ async def handle_panel(update, context) -> None:
     private = q.message.chat.type == ChatType.PRIVATE
     if (
         (not private and q.message.chat.id != cid)
-        or not await _authorized(engine, context.bot, cid, q.from_user)
+        or not await _authorized(engine, context.bot, cid, q.from_user,
+            "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers"} else "review")
     ):
         await q.answer("没有权限", show_alert=True)
         return
@@ -671,6 +673,9 @@ async def handle_panel(update, context) -> None:
         await q.answer("此群未开放该功能。请在试点面板启用。", show_alert=True)
         return
     await q.answer()
+    if not await _authorized(engine, context.bot, cid, q.from_user,
+            "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers"} else "review"):
+        return
     if action == "tier_receipts":
         text, keyboard = _tier_receipts(engine, cid)
         try:
@@ -805,7 +810,7 @@ async def consume_panel_input(update, context) -> bool:
         return False
     if prompt_id is not None and getattr(getattr(msg,"reply_to_message",None),"message_id",None) != prompt_id:
         return False
-    if (not await _authorized(engine, context.bot, cid, sender)
+    if (not await _authorized(engine, context.bot, cid, sender, "config" if action in {"raid_fields","tiers"} else "review")
             or (action != "sample_delete" and not pilot_moderation(engine, cid))):
         store.pending.pop(key, None)
         return False

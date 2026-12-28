@@ -18,6 +18,7 @@ MIN_REMINDER_MINUTES = 15
 MAX_REMINDER_MINUTES = 7 * 1440
 MIN_COOLDOWN_MINUTES = 5
 MAX_COOLDOWN_MINUTES = 1440
+from .module_roles import module_allowed
 from .group_migration import unheld_sql
 
 logger = logging.getLogger(__name__)
@@ -398,7 +399,7 @@ async def dispatch_case(engine, bot, case, *, reminder=False) -> Delivery:
         InlineKeyboardButton("维持封禁", callback_data=f"appeal:deny:{case['token']}"),
     ]])
     for uid in admins:
-        if not await live_admin(bot, cid, uid):
+        if not await live_admin(bot, cid, uid) or not await module_allowed(engine, bot, cid, uid, "appeal", require_restrict=True):
             continue
         # Recheck route and case immediately before disclosure, after slow Telegram checks.
         current = store.case(case['token'], int(time.time()))
@@ -519,7 +520,7 @@ async def handle_appeal_callback(update, context) -> None:
         return
 
     # Unlike ordinary logs, a reviewer must be an actual current admin of this group.
-    if not await live_admin(context.bot, case["chat_id"], uid):
+    if not await live_admin(context.bot, case["chat_id"], uid) or not await module_allowed(engine, context.bot, case["chat_id"], uid, "appeal", require_restrict=True):
         await q.answer("仅本群有封禁权限的管理员可处理。", show_alert=True)
         return
     if not store.enabled(case["chat_id"], "appeal") or not store.acquire(token, "pending", int(time.time())):

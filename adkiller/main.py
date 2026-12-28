@@ -265,6 +265,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     )
     from .ops_v22 import OPS_V22_PATTERN, OpsV22, ops_v22_callback
     from .shop_panel import SHOP_CALLBACK_PATTERN, handle_shop_callback
+    from .module_roles import PATTERN as MODULE_ROLE_PATTERN, handle_role_callback
 
     app = (
         Application.builder()
@@ -336,6 +337,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         (handle_shop_callback, SHOP_CALLBACK_PATTERN),
         (handle_sample_callback, SAMPLE_PATTERN),
         (handle_migration_callback, MIGRATION_PATTERN),
+        (handle_role_callback, MODULE_ROLE_PATTERN),
     ):
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
     app.add_handler(CallbackQueryHandler(handle_callback), group=0)

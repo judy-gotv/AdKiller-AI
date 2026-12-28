@@ -14,6 +14,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOpti
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
 
+from .module_roles import message_allowed
 from .job_panel import RaffleJobs
 from .shop_panel import ShopPanel, _flag, shop_link, tick_shop
 
@@ -148,6 +149,8 @@ async def cmd_shop(update, context) -> None:
 async def cmd_shopadmin(update, context) -> None:
     msg, engine = _group(update, context)
     if not msg or not await engine.check_message_admin_perm(context.bot, msg, require_restrict=True):
+        return
+    if not await message_allowed(engine, context.bot, msg, "shop", require_restrict=True):
         return
     _accept(engine, msg)
     store = engine.storage.addons
@@ -361,6 +364,8 @@ async def cmd_raffle(update, context) -> None:
             await msg.reply_text("创建：/raffle create 奖品 | 分钟 | 中奖人数\n取消：/raffle cancel\n查结果：/raffle result 编号")
         return
     if not await engine.check_message_admin_perm(context.bot, msg, require_restrict=True):
+        return
+    if not await message_allowed(engine, context.bot, msg, "raffle", require_restrict=True):
         return
     _accept(engine, msg)
     if len(args) == 2 and args[0] == "result":

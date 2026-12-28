@@ -315,6 +315,9 @@ class RetryProof:
                     return False
                 if not await self.original_check():
                     return False
+                from .module_roles import module_allowed
+                if not await module_allowed(self.engine, self.bot, self.cid, self.requester, "review", require_delete=True, require_restrict=True):
+                    return False
             return self.locally_current()
         except RetryAfter:
             raise

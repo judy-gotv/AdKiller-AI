@@ -14,6 +14,7 @@ from telegram.constants import ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from .module_roles import cfg_module, consume_role_input, message_allowed, module_allowed, open_roles, roles_store
 from .updater import request_update
 
 from . import __app_name__, __app_name_cn__, __version__
@@ -702,6 +703,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             ],
             [
                 InlineKeyboardButton("🛠 模板、自检与试点 ▸", callback_data=f"ox:home:{cid}"),
+                InlineKeyboardButton("👥 管理员模块权限 ▸", callback_data=f"cfg:roles:{cid}"),
             ],
             [
                 InlineKeyboardButton("🗑 关闭面板", callback_data=f"cfg:close:{cid}"),
@@ -736,19 +738,23 @@ def build_log_view(engine: GuardEngine, gs: GroupSettings, notice: str = ""):
     ])
 
 
-async def _bind_audit_recipient(engine: GuardEngine, bot, gs: GroupSettings, typed: str) -> str:
+async def _bind_audit_recipient(engine: GuardEngine, bot, gs: GroupSettings, typed: str, *, actor_uid=None) -> str:
     try:
         recipient = await find_admin(bot, gs.chat_id, typed)
     except TelegramError:
         return "⚠️ 无法核验本群管理员，请重试。"
-    if not recipient:
-        return "⚠️ 未找到有封禁权限的本群管理员。请输入准确的 @用户名或数字 ID。"
+    if not recipient or not await module_allowed(engine, bot, gs.chat_id, recipient.id, "review", require_restrict=True):
+        return "⚠️ 未找到有封禁及审核模块权限的本群管理员。请输入准确的 @用户名或数字 ID。"
+    if actor_uid is not None and not await module_allowed(engine, bot, gs.chat_id, actor_uid, "config", require_restrict=True):
+        return "⚠️ 权限已变化，未保存。"
     try:
         await bot.send_message(
             recipient.id, f"你已被选为「{gs.chat_title or gs.chat_id}」的审计日志接收管理员。"
         )
     except TelegramError:
         return "⚠️ 无法发私聊。请让该管理员先私聊机器人发送 /start；原绑定未改。"
+    if actor_uid is not None and not await module_allowed(engine, bot, gs.chat_id, actor_uid, "config", require_restrict=True):
+        return "⚠️ 权限已变化，未保存。"
     current = engine.get_group_settings(gs.chat_id)
     current.log_chat_id = recipient.id
     engine.storage.save_group(current)
@@ -1072,6 +1078,9 @@ async def _process_admin_config_input(
     ):
         return True
 
+    if not await module_allowed(engine, context.bot, target_cid, actor_uid, "config", require_restrict=True):
+        await msg.reply_text("模块权限已变化，本次设置未保存。")
+        return True
     is_group_chat = msg.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
     if is_group_chat:
         # Exempt authorized admin config input from Group 1 moderation
@@ -1112,7 +1121,7 @@ async def _process_admin_config_input(
         await msg.reply_text(text,reply_markup=markup)
         return True
     elif pending.field_name == "audit_recipient":
-        notice = await _bind_audit_recipient(engine, context.bot, gs, raw_text)
+        notice = await _bind_audit_recipient(engine, context.bot, gs, raw_text, actor_uid=actor_uid)
     elif pending.field_name == "announce_template":
         if raw_text.lower() in {"默认", "恢复默认", "reset", "default"}:
             gs.announce_template = ""
@@ -1217,6 +1226,9 @@ async def handle_group_admin_input(update: Update, context: ContextTypes.DEFAULT
     # Support Anonymous Group Admins replying to a GUI input prompt they triggered by button click!
     sender_chat = getattr(msg, "sender_chat", None)
     if sender_chat and sender_chat.id == msg.chat.id and engine.pending_admin_input:
+        roles = roles_store(engine)
+        if roles and roles.enabled(msg.chat.id):
+            return
         anon_uid = await engine.resolve_anon_admin_input_uid(context.bot, msg.chat.id)
         if anon_uid is not None:
             await _process_admin_config_input(update, context, override_uid=anon_uid)
@@ -1350,6 +1362,9 @@ async def handle_private_owner_input(update: Update, context: ContextTypes.DEFAU
     msg = update.message
     user = update.effective_user
     if not msg or not user or msg.chat.type != ChatType.PRIVATE:
+        return
+
+    if await consume_role_input(update, context):
         return
 
     # A reply to an exact persisted sample card cannot fall through to
@@ -1589,6 +1604,9 @@ async def cmd_antiraid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not await engine.check_message_admin_perm(context.bot, msg, user=user, require_restrict=True):
         return
 
+    if not await message_allowed(engine, context.bot, msg, "config", require_restrict=True):
+        return
+
     engine.mark_command_handled(msg.chat.id, msg.message_id)
     gs = engine.get_group_settings(msg.chat.id, msg.chat.title or "")
     arg = (context.args[0].lower() if context.args else "60").strip()
@@ -1643,7 +1661,7 @@ async def cmd_report_spam(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     # If a properly authorized admin (incl. anonymous group admin) uses /spam, execute /sban directly
     if await engine.check_message_admin_perm(
         context.bot, msg, user=user, require_delete=True, require_restrict=True
-    ):
+    ) and await message_allowed(engine, context.bot, msg, "review", require_restrict=True, require_delete=True):
         await cmd_sban(update, context)
         return
 
@@ -1722,6 +1740,9 @@ async def cmd_settopic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not await engine.check_message_admin_perm(context.bot, msg, user=user, require_restrict=True):
         return
 
+    if not await message_allowed(engine, context.bot, msg, "config", require_restrict=True):
+        return
+
     engine.mark_command_handled(msg.chat.id, msg.message_id)
     topic = " ".join(context.args or []).strip()
     gs = engine.get_group_settings(msg.chat.id, msg.chat.title or "")
@@ -1755,6 +1776,9 @@ async def cmd_trust(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await engine.check_message_admin_perm(context.bot, msg, user=user, require_restrict=True):
         return
 
+    if not await message_allowed(engine, context.bot, msg, "config", require_restrict=True):
+        return
+
     engine.mark_command_handled(msg.chat.id, msg.message_id)
     if not msg.reply_to_message or not msg.reply_to_message.from_user:
         await msg.reply_text("请回复老群友的一条消息再发送 /trust")
@@ -1777,6 +1801,9 @@ async def cmd_untrust(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not engine.is_group_allowed(msg.chat.id):
         return
     if not await engine.check_message_admin_perm(context.bot, msg, user=user, require_restrict=True):
+        return
+
+    if not await message_allowed(engine, context.bot, msg, "config", require_restrict=True):
         return
 
     engine.mark_command_handled(msg.chat.id, msg.message_id)
@@ -1812,6 +1839,9 @@ async def cmd_sban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ):
         return
 
+    if not await message_allowed(engine, context.bot, msg, "review", require_restrict=True, require_delete=True):
+        return
+
     engine.mark_command_handled(msg.chat.id, msg.message_id)
     target = msg.reply_to_message
     if not target:
@@ -1833,11 +1863,17 @@ async def cmd_sban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     xray = extract_xray(target, is_edited=False)
     gs = engine.get_group_settings(msg.chat.id, msg.chat.title or "")
     cache_revision = engine.audit_cache_revision(msg.chat.id)
+    if not await message_allowed(engine, context.bot, msg, "review", require_restrict=True, require_delete=True):
+        return
+
     try:
         await context.bot.delete_message(msg.chat.id, target.message_id)
         await context.bot.delete_message(msg.chat.id, msg.message_id)
     except TelegramError:
         pass
+    if not await message_allowed(engine, context.bot, msg, "review", require_restrict=True, require_delete=True):
+        return
+
     try:
         if target.sender_chat and target.sender_chat.id != msg.chat.id:
             ban_result = await context.bot.ban_chat_sender_chat(msg.chat.id, target.sender_chat.id)
@@ -2293,6 +2329,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         ):
             await query.answer("仅拥有封禁权限的群管理员可操作", show_alert=True)
             return
+        if not await module_allowed(engine, context.bot, cid, user.id, "appeal", require_restrict=True):
+            await query.answer("没有该模块的管理权限。", show_alert=True)
+            return
         try:
             await context.bot.unban_chat_member(cid, uid, only_if_banned=True)
             _record_manual_penalty(engine, cid, uid, "ban")
@@ -2320,6 +2359,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             context.bot, cid, user.id, require_delete=True, require_restrict=True, fresh=True
         ):
             await query.answer("仅拥有删消息+封禁权限的群管理员可操作", show_alert=True)
+            return
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True, require_delete=True):
+            await query.answer("没有该模块的管理权限。", show_alert=True)
             return
         try:
             await context.bot.ban_chat_member(cid, uid, revoke_messages=True)
@@ -2358,6 +2400,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             context.bot, cid, user.id, require_delete=True, require_restrict=True, fresh=True
         ):
             await query.answer("仅拥有删消息+封禁权限的群管理员可操作", show_alert=True)
+            return
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True, require_delete=True):
+            await query.answer("没有该模块的管理权限。", show_alert=True)
             return
         try:
             await context.bot.ban_chat_sender_chat(cid, scid)
@@ -2403,6 +2448,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 perms = cinfo.permissions
         except TelegramError:
             pass
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True):
+            await query.answer("没有该模块的管理权限。", show_alert=True)
+            return
         try:
             await context.bot.restrict_chat_member(cid, uid, permissions=perms)
             _record_manual_penalty(engine, cid, uid, "mute")
@@ -2430,10 +2478,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         ):
             await query.answer("仅拥有删消息+封禁权限的群管理员可操作", show_alert=True)
             return
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True, require_delete=True):
+            await query.answer("没有该模块的管理权限。", show_alert=True)
+            return
         try:
             await context.bot.delete_message(cid, mid)
         except TelegramError:
             pass
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True, require_delete=True):
+            await query.answer("没有该模块的管理权限。", show_alert=True)
+            return
         try:
             await context.bot.ban_chat_member(cid, uid, revoke_messages=True)
             _record_manual_penalty(engine, cid, uid, "ban", reason="管理员复核封禁")
@@ -2477,6 +2531,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         context.bot, cid, user.id, require_restrict=True, fresh=True
     ):
         await query.answer("仅拥有封禁/限制成员权限的本群管理员可修改配置", show_alert=True)
+        return
+
+    if action == "roles":
+        await open_roles(engine, context.bot, query, cid)
+        return
+    if not await module_allowed(engine, context.bot, cid, user.id, cfg_module(action), require_restrict=True):
+        await query.answer("没有这个模块的管理权限。请联系群主分配。", show_alert=True)
         return
 
     panel_chat = getattr(query.message, "chat", None)
@@ -2564,6 +2625,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         if not rights.satisfies(require_delete=True, require_restrict=True):
             await query.answer("仅本群有删除及限制权限的真实管理员可查看或修改", show_alert=True)
+            return
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True, require_delete=True):
+            await query.answer("审核权限已变化。", show_alert=True)
             return
         if action == "rate_toggle":
             enabled = engine.moderation_rate.toggle(cid)
@@ -2660,6 +2724,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         if not rights.satisfies(require_delete=True, require_restrict=True):
             await query.answer("仅本群有删除及限制权限的真实管理员可设置", show_alert=True)
+            return
+        if not await module_allowed(engine, context.bot, cid, user.id, "review", require_restrict=True, require_delete=True):
+            await query.answer("审核权限已变化。", show_alert=True)
             return
         if action == "sample_history":
             text, markup = service.history_view(cid)
@@ -3004,7 +3071,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             store.set_enabled(cid, "strict_log", False)
             notice = "已恢复默认接收方。"
         elif action == "bindlog":
-            notice = await _bind_audit_recipient(engine, context.bot, gs, str(user.id))
+            notice = await _bind_audit_recipient(engine, context.bot, gs, str(user.id), actor_uid=user.id)
         elif action == "log_assign":
             # Use the clicking admin's private chat, so usernames/IDs aren't collected from unrelated group messages.
             try:

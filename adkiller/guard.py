@@ -1794,6 +1794,25 @@ class GuardEngine:
         settings = self.storage.moderation
         if not settings.enabled(gs.chat_id, "dm_log"):
             return None
+        from .module_roles import roles_store, module_allowed
+        roles = roles_store(self)
+        if roles and roles.enabled(gs.chat_id):
+            destination = gs.log_chat_id
+            # Never disclose a group's audit records into unrelated chats or to a
+            # former reviewer. Preserve a revoked binding without sending.
+            if destination:
+                if destination > 0 and await module_allowed(self, bot, gs.chat_id, destination, "review", require_restrict=True):
+                    current = self.get_group_settings(gs.chat_id)
+                    if current.log_chat_id == destination and settings.enabled(gs.chat_id, "dm_log"):
+                        return destination
+                return None
+            if settings.enabled(gs.chat_id, "strict_log"):
+                return None
+            for owner in self.get_owner_ids():
+                if await module_allowed(self, bot, gs.chat_id, owner, "review", require_restrict=True):
+                    if not self.get_group_settings(gs.chat_id).log_chat_id and settings.enabled(gs.chat_id, "dm_log"):
+                        return owner
+            return None
         if settings.enabled(gs.chat_id, "strict_log"):
             destination = gs.log_chat_id
             if not destination:

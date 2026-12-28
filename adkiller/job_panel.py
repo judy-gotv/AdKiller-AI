@@ -9,6 +9,7 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
+from .module_roles import module_allowed
 from .group_migration import group_held, unheld_sql
 
 JOB_CALLBACK_PATTERN = (
@@ -286,12 +287,12 @@ def _raffle_text(row):
     )
 
 
-def _view(jobs, shop, chat_id, action="home", offset=0, notice=""):
+def _view(jobs, shop, chat_id, action="home", offset=0, notice="", *, can_raffle=True, can_shop=True):
     rows = []
     lines = ["📦 开奖与发货任务", "只重试通知，不会重新开奖、扣库存或发新码。", ""]
     if notice:
         lines.append(notice)
-    if action == "home":
+    if action == "home" and can_raffle:
         dm = jobs.dm_enabled(chat_id)
         lines.extend(["最近 5 场抽奖："])
         for r in jobs.draws(chat_id):
@@ -316,9 +317,13 @@ def _view(jobs, shop, chat_id, action="home", offset=0, notice=""):
         lines.extend(["", f"新抽奖私聊通知：{'开' if dm else '关'}（不改变已发布的抽奖）"])
         rows.extend([
             [_button("查看中奖私聊", "raffle", chat_id, 0)],
-            [_button("查看兑换码／到货通知", "shop", chat_id, 0)],
             [_button(f"{'关闭' if dm else '开启'}新抽奖私聊通知", "dmoff" if dm else "dmon", chat_id)],
         ])
+        if can_shop:
+            rows.append([_button("查看兑换码／到货通知", "shop", chat_id, 0)])
+    elif action == "home":
+        if can_shop:
+            rows.append([_button("查看兑换码／到货通知", "shop", chat_id, 0)])
     else:
         raffle = action == "raffle"
         entries = jobs.jobs(chat_id, offset) if raffle else shop.jobs(chat_id, offset=offset)
@@ -369,6 +374,13 @@ async def handle_job_callback(update, context):
             or not await _live_admin(context.bot, chat_id, user.id)):
         await query.answer("需要本群当前的封禁管理权限。", show_alert=True)
         return
+    can_raffle = await module_allowed(engine, context.bot, chat_id, user.id, "raffle", require_restrict=True)
+    can_shop = await module_allowed(engine, context.bot, chat_id, user.id, "shop", require_restrict=True)
+    if ((action == "home" and not (can_raffle or can_shop))
+            or (action in {"shop", "sh", "sr"} and not can_shop)
+            or (action not in {"home", "shop", "sh", "sr"} and not can_raffle)):
+        await query.answer("没有对应抽奖或商城模块权限。", show_alert=True)
+        return
     if not _pilot(engine, chat_id, "jobs"):
         await query.answer("开奖与发放任务面板尚未为本群开启。", show_alert=True)
         return
@@ -381,6 +393,9 @@ async def handle_job_callback(update, context):
     target = action
     if action in ("dmon", "dmoff", "home") and not params:
         if action != "home":
+            if not await module_allowed(engine, context.bot, chat_id, user.id, "raffle", require_restrict=True):
+                await query.answer("抽奖权限已变化。", show_alert=True)
+                return
             jobs.set_dm(chat_id, action == "dmon")
             notice = "设置已保存，只适用于之后发布的抽奖。"
         target, offset = "home", 0
@@ -417,6 +432,9 @@ async def handle_job_callback(update, context):
         return
     elif action in ("rr", "ru", "sr") and len(params) == 2:
         jid, version = params
+        if not await module_allowed(engine, context.bot, chat_id, user.id, "shop" if action=="sr" else "raffle", require_restrict=True):
+            await query.answer("模块权限已变化。", show_alert=True)
+            return
         if action == "sr":
             queued = shop.retry(chat_id, jid, _now(), actor=user.id, expected_attempts=version)
             target = "shop"
@@ -428,7 +446,7 @@ async def handle_job_callback(update, context):
     else:
         await query.answer("无效的任务操作。", show_alert=True)
         return
-    text, markup = _view(jobs, shop, chat_id, target, offset, notice)
+    text, markup = _view(jobs, shop, chat_id, target, offset, notice, can_raffle=can_raffle, can_shop=can_shop)
     if not private:
         try:
             await context.bot.send_message(user.id, text, reply_markup=markup, link_preview_options=_NO_PREVIEW)

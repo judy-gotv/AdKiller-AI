@@ -12,6 +12,7 @@ import time
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.error import BadRequest, RetryAfter, TelegramError
 
+from .module_roles import module_allowed
 from .shop_store import MAX_STOCK, ORDER_LABELS, ShopError
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
@@ -128,9 +129,9 @@ class ShopPanel:
                 member = await bot.get_chat_member(session.group, session.uid)
             except TelegramError:
                 return False
-            return member.status == "creator" or (
+            return (member.status == "creator" or (
                 member.status == "administrator" and getattr(member, "can_restrict_members", False)
-            )
+            )) and await module_allowed(self.engine, bot, session.group, session.uid, "shop", member=member, require_restrict=True)
         if not catalog:
             return True   # A previously ordered member can see their OWN records after leaving.
         return await shop_member(bot, session.group, session.uid)

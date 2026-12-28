@@ -18,6 +18,7 @@ from typing import Any
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 
+from .module_roles import module_allowed
 from .container_health import (
     HEARTBEAT, container_expected, heartbeat_status, persistent_mount, process_generation, read_sqlite,
 )
@@ -101,9 +102,9 @@ class OpsV22:
             member = await asyncio.wait_for(bot.get_chat_member(chat_id, uid), timeout=6)
         except (TelegramError, TimeoutError):
             return False
-        return member.status == "creator" or (
+        return (member.status == "creator" or (
             member.status == "administrator" and bool(getattr(member, "can_restrict_members", False))
-        )
+        )) and await module_allowed(self.engine, bot, chat_id, uid, "config", member=member, require_restrict=True)
 
     def start_runtime(self, app: Any) -> None:
         if container_expected() and self._runtime is None:

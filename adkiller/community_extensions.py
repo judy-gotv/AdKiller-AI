@@ -17,6 +17,7 @@ from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Inp
 from telegram.constants import ChatMemberStatus, ChatType, MessageEntityType
 from telegram.error import BadRequest, TelegramError
 
+from .module_roles import module_allowed
 from .community_extensions_store import ExtensionStore
 from .community_points import CommunityPoints, TITLE as POINTS_TITLE
 
@@ -167,7 +168,8 @@ class CommunityExtensions:
         if not self._known(chat):
             return False
         member = await self._member(bot, chat, actor)
-        if member is None or not self._known(chat):
+        if (member is None or not self._known(chat)
+                or not await module_allowed(self.engine, bot, chat, actor, "community", member=member, require_restrict=True)):
             return False
         if member.status == ChatMemberStatus.OWNER:
             return True

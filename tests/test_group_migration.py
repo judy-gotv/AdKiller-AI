@@ -92,6 +92,8 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
         return data[3]
 
     def seed(self):
+        self.db.module_roles.set_enabled(OLD,True)
+        self.db.module_roles.set_role(OLD,BUYER,"shop",True)
         self.sql("INSERT INTO trusted_users VALUES(?,?,?,?)",(OLD,BUYER,"可信",time.time()))
         self.sql("INSERT INTO user_stats(chat_id,user_id,clean_count,first_seen_at,first_message_reviewed,first_message_id,first_review_status) VALUES(?,?,?,?,?,?,?)",
                  (OLD,BUYER,16,time.time(),1,51,"done"))
@@ -151,6 +153,9 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((gs.spam_score,gs.layered_review_limit,gs.chat_title),(85,5,"超级群"))
         self.assertEqual((gs.log_chat_id,gs.antiraid_until),(None,0))
         self.assertEqual(self.rows("trusted_users",NEW)[0]["user_id"],BUYER)
+        self.assertTrue(self.db.module_roles.enabled(NEW))
+        self.assertEqual(self.db.module_roles.modules(NEW,BUYER),{"shop"})
+        self.assertFalse(self.db.module_roles.enabled(OLD))
         stats=self.rows("user_stats",NEW)[0]
         self.assertEqual(stats["clean_count"],16)
         self.assertIsNone(stats["first_message_id"])

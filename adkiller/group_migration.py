@@ -40,7 +40,7 @@ MOVE_CHAT = {
     "v22_raffle_publication", "v22_raffle_notices", "ops_templates", "ops_group_rollouts",
     "ai_budget_limits", "ai_attempt_daily", "ai_provider_attempt_daily",
     "review_lifecycle_metrics", "tg_rate_metrics", "media_evidence_totals",
-    "ops_incidents", "ops_incident_settings",
+    "ops_incidents", "ops_incident_settings", "module_role_settings", "module_role_members",
 }
 MOVE_CHAT_ALT = {"mv22_settings", "mv22_samples", "mv22_sample_runs"}
 # Source-bound evidence, old moderation cards/penalty tokens and historical

@@ -7,6 +7,7 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
+from .module_roles import module_allowed
 from .appeals import (MAX_AGE, MIN_REMINDER_MINUTES, MAX_REMINDER_MINUTES,
                       MIN_COOLDOWN_MINUTES, MAX_COOLDOWN_MINUTES,
                       find_admin, live_admin, delivery_label)
@@ -97,7 +98,8 @@ def case_view(engine,cid,token):
 
 async def permitted(engine, bot, cid, uid):
     return (engine.storage.has_group(cid) and engine.is_group_allowed(cid)
-            and await live_admin(bot, cid, uid))
+            and await live_admin(bot, cid, uid)
+            and await module_allowed(engine, bot, cid, uid, "appeal", require_restrict=True))
 
 
 async def handle_panel(engine, bot, query, action, cid):
@@ -203,7 +205,7 @@ async def receive_input(engine, bot, msg, uid, pending):
             recipient = await find_admin(bot, cid, raw)
         except TelegramError:
             recipient = None
-        if not recipient or not await live_admin(bot, cid, recipient.id):
+        if not recipient or not await live_admin(bot, cid, recipient.id) or not await module_allowed(engine, bot, cid, recipient.id, "appeal", require_restrict=True):
             error = "未找到可实时核验且具有封禁权限的本群管理员。请重新发送 @用户名或数字 ID。"
         elif recipient.id == (route.backup_id if action == "appeal_primary" else route.primary_id):
             error = "主接收人与备用接收人不能相同，请重新发送。"
@@ -220,7 +222,7 @@ async def receive_input(engine, bot, msg, uid, pending):
                                            "设置申诉通知接收人。申诉均由本群有权限的管理员决定。")
                 except TelegramError:
                     error = "无法发私聊。请让该管理员先私聊 Bot 发送 /start；原设置未改。"
-                if not error and not await live_admin(bot, cid, recipient.id):
+                if not error and (not await live_admin(bot, cid, recipient.id) or not await module_allowed(engine, bot, cid, recipient.id, "appeal", require_restrict=True)):
                     error = "管理员权限已变化，未保存。"
             notice = f"✅ {'主' if action == 'appeal_primary' else '备用'}接收人已保存：管理员 ID {recipient.id}。"
     elif action in {"appeal_delay", "appeal_cooldown"}:

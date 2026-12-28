@@ -16,6 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.constants import ChatType
 from telegram.error import TelegramError
 
+from .module_roles import module_allowed
 from .llm import vision_result_label
 from .xray import analyze_profile_risk, extract_image_data_url, extract_xray
 
@@ -286,7 +287,7 @@ class SampleActions:
                 member = await bot.get_chat_member(cid, uid)
                 if not _extract_member_rights(member).satisfies(require_delete=True, require_restrict=True):
                     return False
-            return True
+            return await module_allowed(self.engine, bot, cid, requester, "review", require_delete=True, require_restrict=True)
         except TelegramError:
             return False
 
@@ -520,7 +521,8 @@ class SampleActions:
             return False
         from .guard import _extract_member_rights
         try:
-            return _extract_member_rights(await bot.get_chat_member(cid,requester)).satisfies(require_delete=True,require_restrict=True)
+            return (_extract_member_rights(await bot.get_chat_member(cid,requester)).satisfies(require_delete=True,require_restrict=True)
+                    and await module_allowed(self.engine, bot, cid, requester, "review", require_delete=True, require_restrict=True))
         except TelegramError:
             return False
 
@@ -615,6 +617,8 @@ class SampleActions:
         err = await self._protect(bot, msg, requester)
         if err:
             return f"⚠️ 样本查杀：{err}。未处置。"
+        if not await module_allowed(self.engine, bot, cid, requester, "review", require_delete=True, require_restrict=True):
+            return "⚠️ 审核模块权限已变化，未处罚。"
         current = self.engine.get_group_settings(cid)
         if self.engine.audit_cache_revision(cid) != cache_revision:
             return "⚠️ 群审核配置或 AI 设置已变化，请重新查杀；未处罚。"

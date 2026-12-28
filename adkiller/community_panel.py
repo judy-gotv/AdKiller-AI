@@ -12,6 +12,7 @@ import time
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 
+from .module_roles import module_allowed
 from .addons import NO_PREVIEW, _content, _int, _shop_url
 from .shop_panel import _flag, shop_link
 
@@ -119,6 +120,7 @@ class CommunityPanel:
             return False
         return (
             await self.engine.check_admin_perm(bot, cid, uid, require_restrict=True, fresh=True)
+            and await module_allowed(self.engine, bot, cid, uid, feature, require_restrict=True)
             and self.store.enabled(cid, feature)
         )
 
@@ -421,7 +423,7 @@ class CommunityPanel:
         except TelegramError:
             pass  # Expired callback acknowledgements must not leave an orphaned activity.
         try:
-            published = await self.service.publish_card(bot, rid)
+            published = await self.service.publish_card(bot, rid) if await self.allowed(bot, draft.target, draft.author, draft.feature) else False
         except TelegramError:
             published = False
         if published:
