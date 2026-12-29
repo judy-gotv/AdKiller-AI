@@ -112,6 +112,36 @@ class TractorTests(unittest.TestCase):
             self.assertEqual(sum(h["points"] for h in s["history"])+game._points(s["kitty"]),200)
             self.assertIsNotNone(s["result"])
 
+    def test_mixed_pair_tractor_play_completes(self):
+        multi=0
+        for _ in range(15):
+            s=game.new_game("tractor")
+            while s["phase"]!="play":
+                game.auto(s)
+            # Deliberate leads of available full tractors, then pairs, others timeout.
+            while not s["finished"]:
+                hand=s["hands"][s["turn"]]
+                candidate=None
+                if not s["trick"]:
+                    pairs=game._pairfaces(hand)
+                    for i,p in enumerate(pairs):
+                        for other in pairs[i+1:]:
+                            if game._shape(s,p+other)=="tractor":
+                                candidate=p+other
+                                break
+                        if candidate:
+                            break
+                    if candidate is None and pairs:
+                        candidate=pairs[0]
+                if candidate:
+                    multi+=1
+                    game.apply(s,s["turn"],{"type":"play","cards":candidate})
+                else:
+                    game.auto(s)
+            self.assertEqual(sum(h["points"] for h in s["history"])+game._points(s["kitty"]),200)
+            self.assertEqual(len(s["result"]["winners"]),2)
+        self.assertGreater(multi,0)
+
     def test_invalid_play_atomic(self):
         s=game.new_game("tractor")
         game.auto(s)
