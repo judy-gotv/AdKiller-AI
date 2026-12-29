@@ -25,7 +25,7 @@ const playing={...waiting,phase:'playing',revision:2,deadline:Math.floor(Date.no
         const req=r.request().postDataJSON();assert.equal(req.chat_id,'-100123');
         const base={ok:true,chat_id:'-100123',kinds,lobby:[]};
         if(req.op==='create'){assert.equal(req.kind,'landlord');current=waiting;}
-        if(req.op==='start'){assert.equal(req.room_id,'room01');current=playing;}
+        if(req.op==='start'){assert.equal(req.room_id,'room01');assert.equal(req.revision,1);current=playing;}
         if(req.op==='move'){
           assert.deepEqual(req.action,{type:'play',cards:['a']});assert.equal(req.revision,2);moves++;
           current={...playing,revision:3,game:{...playing.game,turn:1,status:'等待下家',hand:[playing.game.hand[1]],actions:[]}};

@@ -31,7 +31,7 @@ function launch(init){
     const req=JSON.parse(opts.body);assert.equal(req.chat_id,'-100123');calls.push(req);
     const base={ok:true,chat_id:'-100123',kinds:[{id:'landlord',capacity:3},{id:'sichuan',capacity:4},{id:'guangdong',capacity:4},{id:'guandan',capacity:4},{id:'paodekuai',capacity:3},{id:'tractor',capacity:4}],lobby:[]};
     if(req.op==='create')current=waiting;
-    if(req.op==='start')current={...waiting,phase:'playing',revision:2,game};
+    if(req.op==='start'){assert.equal(req.revision,1);current={...waiting,phase:'playing',revision:2,game};}
     if(req.op==='move'){assert.deepEqual(req.action,{type:'play',cards:['a']});assert.equal(req.revision,2);current={...current,revision:3,game:{...game,turn:1,hand:[game.hand[1]],actions:[]}};}
     if(req.op==='visibility')visible=req.visible;
     const data=['history','visibility'].includes(req.op)?{...base,history:[],rank_visible:visible,leaderboard:visible?[{name:'me',wins:1,played:2}]:[]}:current?{...base,room:current}:base;

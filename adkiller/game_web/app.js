@@ -283,6 +283,26 @@
     $("game-status").textContent = str(game.status||game.phase)+(game.turn===room.seat&&!game.finished?" · 轮到我":"");
     const table = $("table-cards"); table.replaceChildren();
     for (const card of (Array.isArray(game.table)?game.table:[])) table.append(cardNode(card));
+    const board = $("public-tile-list"); board.replaceChildren();
+    const tilesMode = room.kind === "sichuan" || room.kind === "guangdong";
+    $("public-tiles").hidden = !tilesMode;
+    if(tilesMode) for(const p of gamePlayers) {
+      const publicSeat = el("div","public-seat");
+      const player = players.find(v=>v.seat===p.seat);
+      publicSeat.append(el("strong",null,playerLabel(player||p,p.seat)+(p.seat===room.seat?"（我）":"")));
+      if(p.missing != null) publicSeat.append(el("span","subtext"," · 定缺："+str(p.missing)));
+      for(const meld of Array.isArray(p.melds)?p.melds:[]) {
+        const cards=Array.isArray(meld)?meld:meld?.tiles||meld?.cards||[];
+        const row=el("div","melds");
+        row.append(el("span","subtext",({pong:"碰",chi:"吃",kong:"杠",concealed_kong:"暗杠",added_kong:"加杠",exposed_kong:"明杠"})[meld.type]||"副露"));
+        for(const card of cards) row.append(cardNode(card));
+        publicSeat.append(row);
+      }
+      const discards=el("div","melds");
+      discards.append(el("span","subtext","弃牌："));
+      for(const tile of Array.isArray(p.discards)?p.discards:[]) discards.append(cardNode(tile));
+      publicSeat.append(discards);board.append(publicSeat);
+    }
     const self = gamePlayers.find(p=>p.seat===room.seat);
     $("self-score").textContent = self ? "我 · "+str(self.label||"")+(self.score!==undefined?" · "+self.score+" 分":"") : "";
     const hand = $("hand"); hand.replaceChildren();
@@ -364,7 +384,7 @@
   $("show-history").addEventListener("click",()=>perform("history"));
   $("history-back").addEventListener("click",()=>{renderLobby(lastLobby);schedulePoll();});
   $("visibility").addEventListener("click",()=>perform("visibility",{visible:!rankVisible}));
-  $("start-room").addEventListener("click",()=>{if(room)perform("start",{room_id:room.id});});
+  $("start-room").addEventListener("click",()=>{if(room)perform("start",{room_id:room.id,revision:room.revision});});
   $("leave-room").addEventListener("click",()=>{
     if(!room) return;
     if(room.phase==="waiting") perform("leave",{room_id:room.id});

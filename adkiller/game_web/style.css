@@ -106,3 +106,9 @@ footer { padding:22px 0 8px; font-size:.72rem; color:#8a9a90; text-align:center;
 
 #reconnect { margin-bottom:16px; display:flex; gap:12px; align-items:center; justify-content:space-between; }
 #reconnect p { margin:0; }
+
+.public-tiles { margin-top:12px; padding:12px; }
+.public-tiles summary { cursor:pointer; color:var(--gold); font-size:.82rem; font-weight:700; }
+.public-tiles .public-seat { border-top:1px solid var(--line); padding:10px 0; font-size:.8rem; }
+.public-tiles .melds { justify-content:flex-start; margin:5px 0; gap:4px; }
+.public-tiles .card { width:30px; min-width:30px; height:40px; font-size:.75rem; }
