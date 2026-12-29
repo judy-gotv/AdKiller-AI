@@ -136,6 +136,58 @@ class MahjongTests(unittest.TestCase):
         self.assertNotIn(47,s["players"][0]["hand"])
         self.assertEqual(s["result"]["winners"],[1])
 
+    def test_gd_rule_validation(self):
+        for bad in ([], {"unknown": True}, {"seven_pairs": 1}, {"orphans": "false"},
+                    {"discard_hu": None}, {"self_draw_points": True}, {"discard_points": 0},
+                    {"self_draw_points": 5}, {"discard_points": 2.0}):
+            with self.assertRaises(ValueError):
+                m.validate_gd_rules(bad)
+        with self.assertRaises(ValueError):
+            m.new_game("sichuan", {})
+        defaults = m.validate_gd_rules({})
+        defaults["seven_pairs"] = False
+        self.assertTrue(m.DEFAULT_GD_RULES["seven_pairs"])
+
+    def test_gd_special_hands_rule_changes_real_actions(self):
+        hands = [
+            (tiles([0,0,2,2,4,4,6,6,9,9,11,11,13,13]), "seven_pairs"),
+            (tiles([0,0,8,9,17,18,26,*range(27,34)]), "orphans"),
+        ]
+        for h, option in hands:
+            for allowed in (True, False):
+                s = m.new_game("guangdong", {option: allowed})
+                s["players"][0]["hand"] = h
+                self.assertEqual(any(a["action"]["type"] == "hu" for a in m.view(s,0)["actions"]), allowed)
+                if allowed:
+                    m.apply(s,0,{"type":"hu"})
+                    self.assertTrue(s["finished"])
+                else:
+                    with self.assertRaises(ValueError):
+                        m.apply(s,0,{"type":"hu"})
+
+    def test_gd_discard_hu_toggle_and_custom_points(self):
+        for allowed in (True, False):
+            s = m.new_game("guangdong", {"discard_hu": allowed, "discard_points": 4})
+            s["players"][0]["hand"] = [47]
+            s["players"][1]["hand"] = tiles([0,1,2,3,4,5,9,9,9,10,10,10,11])
+            for i in (2,3):
+                s["players"][i]["hand"] = []
+            m.apply(s,0,{"type":"discard","cards":["47"]})
+            if allowed:
+                m.apply(s,1,{"type":"hu"})
+                self.assertEqual(s["result"]["scores"],[-4,4,0,0])
+            else:
+                self.assertEqual(s["phase"],"discard")
+                self.assertEqual(s["turn"],1)
+                # Draw a controlled self-win; discard restriction is not a self-draw restriction.
+                s["players"][1]["hand"] = tiles([0,1,2,3,4,5,9,9,9,10,10,10,11,11])
+                m.apply(s,1,{"type":"hu"})
+                self.assertEqual(s["result"]["scores"],[-2,6,-2,-2])
+        s = m.new_game("guangdong", {"self_draw_points": 3})
+        s["players"][0]["hand"] = tiles([0,1,2,3,4,5,9,9,9,10,10,10,11,11])
+        m.apply(s,0,{"type":"hu"})
+        self.assertEqual(s["result"]["scores"],[9,-3,-3,-3])
+
     def test_auto_full_games_wall_and_invariants(self):
         for variant in m.KINDS:
             for _ in range(12):

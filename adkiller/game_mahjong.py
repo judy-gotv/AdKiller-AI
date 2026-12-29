@@ -9,6 +9,27 @@ KINDS = ("sichuan", "guangdong")
 SUITS = ("万", "筒", "条")
 HONORS = ("东", "南", "西", "北", "中", "发", "白")
 NUMBERS = "一二三四五六七八九"
+DEFAULT_GD_RULES = {
+    "seven_pairs": True, "orphans": True, "discard_hu": True,
+    "self_draw_points": 2, "discard_points": 1,
+}
+
+
+def validate_gd_rules(rules):
+    """Accept only documented field names/types, return a fresh normalized dict."""
+    if rules is None:
+        return dict(DEFAULT_GD_RULES)
+    if not isinstance(rules, dict) or set(rules) - set(DEFAULT_GD_RULES):
+        raise ValueError("广东麻将规则字段无效")
+    result = dict(DEFAULT_GD_RULES)
+    for k, value in rules.items():
+        if isinstance(DEFAULT_GD_RULES[k], bool):
+            if type(value) is not bool:
+                raise ValueError("广东麻将开关必须为布尔值")
+        elif type(value) is not int or not 1 <= value <= 4:
+            raise ValueError("广东麻将荣誉分须为1至4的整数")
+        result[k] = value
+    return result
 
 
 def kind(tile):
@@ -47,7 +68,7 @@ def _sets(counts, n):
     return False
 
 
-def winning(tiles, meld_count=0, *, guangdong=False):
+def winning(tiles, meld_count=0, *, guangdong=False, seven_pairs=True, orphans=True):
     """Regular four melds + pair; seven pairs; Guangdong thirteen orphans."""
     if not 0 <= meld_count <= 4 or len(tiles) != 14 - 3 * meld_count:
         return False
@@ -55,9 +76,9 @@ def winning(tiles, meld_count=0, *, guangdong=False):
     if any(not 0 <= k < 34 or v > 4 for k, v in c.items()):
         return False
     if not meld_count:
-        if sum(v // 2 for v in c.values()) == 7 and all(v % 2 == 0 for v in c.values()):
+        if seven_pairs and sum(v // 2 for v in c.values()) == 7 and all(v % 2 == 0 for v in c.values()):
             return True
-        if guangdong and set(c) == {0, 8, 9, 17, 18, 26, *range(27, 34)}:
+        if guangdong and orphans and set(c) == {0, 8, 9, 17, 18, 26, *range(27, 34)}:
             return True
     counts = [c[i] for i in range(34)]
     for i, v in c.items():
@@ -73,9 +94,12 @@ def _player():
     return {"hand": [], "melds": [], "discards": [], "missing": None, "won": False, "score": 0}
 
 
-def new_game(kind):
+def new_game(kind, rules=None):
     if kind not in KINDS:
         raise ValueError("未知麻将玩法")
+    if kind == "sichuan" and rules is not None:
+        raise ValueError("四川麻将不接受广东规则")
+    gd_rules = validate_gd_rules(rules) if kind == "guangdong" else None
     wall = list(range(108 if kind == "sichuan" else 136))
     SystemRandom().shuffle(wall)
     players = [_player() for _ in range(4)]
@@ -87,6 +111,7 @@ def new_game(kind):
              "finished": False, "result": None, "drawn": False, "last": None,
              "pending": None, "winners": []}
     if kind == "guangdong":
+        state["rules"] = gd_rules
         _draw(state, 0)
     return state
 
@@ -119,19 +144,24 @@ def _can_hu(state, seat, extra=None):
     h = p["hand"] + ([] if extra is None else [extra])
     if p["won"] or any(suit(t) == p["missing"] for t in h):
         return False
-    return winning(h, len(p["melds"]), guangdong=state["kind"] == "guangdong")
+    gd = state["kind"] == "guangdong"
+    rules = state.get("rules", DEFAULT_GD_RULES) if gd else DEFAULT_GD_RULES
+    if gd and extra is not None and not rules["discard_hu"]:
+        return False
+    return winning(h, len(p["melds"]), guangdong=gd, seven_pairs=rules["seven_pairs"], orphans=rules["orphans"])
 
 
 def _score_hu(state, seat, payer=None):
     players = state["players"]
+    rules = state.get("rules", DEFAULT_GD_RULES) if state["kind"] == "guangdong" else DEFAULT_GD_RULES
     if payer is None:
         for i, other in enumerate(players):
             if i != seat and not other["won"]:
-                players[seat]["score"] += 2
-                other["score"] -= 2
+                players[seat]["score"] += rules["self_draw_points"]
+                other["score"] -= rules["self_draw_points"]
     else:
-        players[seat]["score"] += 1
-        players[payer]["score"] -= 1
+        players[seat]["score"] += rules["discard_points"]
+        players[payer]["score"] -= rules["discard_points"]
     players[seat]["won"] = True
     state["winners"].append(seat)
 
