@@ -1,0 +1,78 @@
+/* Actual HTTP + all five world renderers; synthetic signed Telegram identities. */
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const crypto=require('node:crypto');
+const {chromium}=require('playwright');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const token='12345:synthetic';
+const CID='-10023456',OTHER='-10034567';
+function signed(uid) {
+  const fields={auth_date:String(Math.floor(Date.now()/1000)),query_id:'world-fixture-'+uid,user:JSON.stringify({id:uid,first_name:'Synthetic'+uid})};
+  const check=Object.keys(fields).sort().map(k=>k+'='+fields[k]).join('\n');
+  fields.hash=crypto.createHmac('sha256',crypto.createHmac('sha256','WebAppData').update(token).digest()).update(check).digest('hex');
+  return new URLSearchParams(fields).toString();
+}
+(async()=>{
+  const server=spawn(process.env.PYTHON||'python',['tests/game_web_fixture.py'],{cwd:root,env:process.env,stdio:['ignore','pipe','pipe']});let err='',browser;
+  server.stderr.on('data',d=>err+=d.toString());
+  try {
+    const port=await new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(Error('Fixture startup timeout: '+err)),15000);let buf='';
+      server.stdout.on('data',d=>{buf+=d;if(buf.includes('\n')){clearTimeout(timeout);try{resolve(JSON.parse(buf.split('\n')[0]).port)}catch(e){reject(e)}}});
+      server.once('exit',c=>{clearTimeout(timeout);reject(Error('Fixture exit '+c+': '+err))});
+    });
+    browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,headless:true,args:['--no-sandbox']});
+    const errors=[];
+    async function client(uid,cid,desktop=false){
+      const p=await browser.newPage({viewport:desktop?{width:1100,height:900}:{width:390,height:844}});
+      const record={last:null,action:null};p.on('pageerror',e=>errors.push(e.message));
+      // No SDK network dependency; launch data in genuine signed test fragment.
+      await p.route('https://telegram.org/js/telegram-web-app.js',()=>{});
+      await p.route('https://game.example/**',async r=>{
+        const rq=r.request(),u=new URL(rq.url());
+        const resp=await fetch('http://127.0.0.1:'+port+u.pathname+u.search,{method:rq.method(),headers:rq.method()==='POST'?{'Content-Type':'application/json','X-Telegram-Init-Data':rq.headers()['x-telegram-init-data'],'Origin':'https://game.example'}:{},...(rq.method()==='POST'?{body:rq.postData()}:{} )});
+        const bytes=Buffer.from(await resp.arrayBuffer()),headers={};
+        for(const [k,v] of resp.headers.entries())if(!['content-length','transfer-encoding','connection','content-encoding'].includes(k))headers[k]=v;
+        if(rq.method()==='POST'){
+          record.last=JSON.parse(bytes.toString());
+          if(rq.postDataJSON().op==='world_action')record.action=record.last;
+        }
+        await r.fulfill({status:resp.status,headers,body:bytes});
+      });
+      await p.goto('https://game.example/games/worlds/?chat='+cid+'&ui=3#'+new URLSearchParams({tgWebAppData:signed(uid),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      await p.locator('[data-world-kind="farm"]').waitFor({timeout:12000});
+      assert.equal(await p.locator('#world-list button[data-world-kind]').count(),5);
+      const open=async kind=>{await p.locator(`[data-world-kind="${kind}"]`).click();await p.locator(`.${kind}-world`).waitFor();await p.locator('#world-content[aria-busy="false"]').waitFor();assert.equal(record.last.kind,kind);return record.last.state;};
+      const act=async locator=>{record.action=null;await locator.click();await p.waitForFunction(()=>document.querySelector('#world-content')?.getAttribute('aria-busy')==='false');for(let i=0;!record.action&&i<50;i++)await new Promise(r=>setTimeout(r,50));assert.equal(record.action?.ok,true,JSON.stringify(record.action));return record.action.state;};
+      const back=async()=>{await p.locator('#world-back').click();await p.locator('[data-world-kind="farm"]').waitFor();};
+      const snap=async kind=>{assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);if(process.env.SCREENSHOT_PREFIX)await p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-'+kind+'.png',fullPage:true});};
+      return {p,record,open,act,back,snap};
+    }
+    const a=await client(1,CID);const b=await client(2,OTHER,true);
+    if(process.env.SCREENSHOT_PREFIX)await a.p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-lobby.png',fullPage:true});
+    await a.open('farm');let s=await a.act(a.p.getByRole('button',{name:'加入农场队'}));assert.equal(s.role,'farm');
+    s=await a.act(a.p.getByRole('button',{name:'田地 1 种植胡萝卜'}));assert.equal(s.own.plots[0].crop,'carrot');
+    await b.open('farm');s=await b.act(b.p.getByRole('button',{name:'加入餐厅队'}));assert.equal(s.role,'restaurant');assert.equal(s.shared.teams.farm,1);await a.snap('farm');
+    await a.back();await b.back();
+    const beast=await a.open('beast');s=await a.act(a.p.getByRole('button',{name:'登上迎战队列'}));assert(s.self.your_turn);
+    s=await a.act(a.p.getByRole('button',{name:/贴春联/}));assert(s.hp<beast.hp && s.ward>0);
+    const other=await b.open('beast');assert.equal(other.hp,s.hp);await a.snap('beast');
+    await a.back();await b.back();
+    s=await a.open('chess');const board=s.boards[0],city=s.cities.find(c=>c.id===board.red).label;
+    await a.p.getByRole('button',{name:city,exact:true}).click();s=await a.act(a.p.getByRole('button',{name:'确认代表 '+city}));
+    const match=s.boards.find(b=>b.red===s.city);assert(match.can_vote&&match.legal.length>0);
+    const move=match.legal[0];await a.p.locator(`[data-square="${move[0]}"]`).click();await a.p.locator(`[data-square="${move[1]}"]`).click();
+    s=await a.act(a.p.getByRole('button',{name:'确认投票'}));assert.deepEqual(s.boards.find(b=>b.id===match.id).my_vote,move);assert.equal(s.boards.find(b=>b.id===match.id).total,1);
+    const witness=await b.open('chess');assert.equal(witness.boards.find(b=>b.id===match.id).total,1);await a.snap('chess');
+    await a.back();await b.back();
+    const planet=await a.open('planet');await a.p.locator('.pw-tile').first().click();s=await a.act(a.p.getByRole('button',{name:/探索（/}));assert(s.self.balance>planet.self.balance);
+    s=await a.act(a.p.getByRole('button',{name:'建设 +1',exact:true}));const sector=s.regions[0];assert.equal(sector.progress,1);
+    const p2=await b.open('planet');assert.equal(p2.regions[0].progress,1);await a.snap('planet');
+    await a.back();await b.back();
+    await a.open('island');s=await a.act(a.p.getByRole('button',{name:'加入 晨辉盟'}));assert.equal(s.own.faction,'sun');
+    const old=s.own.inventory.grain;s=await a.act(a.p.getByRole('button',{name:/采集 风粮/}));assert(s.own.inventory.grain>old);await a.snap('island');
+    assert.deepEqual(errors,[]);
+    console.log('Five visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet, valid plot/raid/vote/terraform/island actions, no page errors/mobile overflow.');
+  } finally {if(browser)await browser.close();server.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1});

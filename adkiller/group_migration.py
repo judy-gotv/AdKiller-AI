@@ -31,7 +31,7 @@ PAGE_SIZE = 6
 # rewrite. The target may not contain ANY existing scoped data, even if its
 # configuration row was removed.
 MOVE_CHAT = {
-    "trusted_users", "moderation_options", "appeal_routes", "game_settings", "game_gd_rules", "game_rank_visibility",
+    "trusted_users", "moderation_options", "appeal_routes", "game_settings", "game_gd_rules", "world_group_settings", "game_rank_visibility",
     "action_logs", "wb_false_positives", "daily_metrics", "captcha_recovery_metrics",
     "community_flags", "community_products", "community_raffles",
     "ce_settings", "ce_resources", "ce_onboarding", "ce_events", "ce_announcements", "ce_badges",
@@ -66,6 +66,11 @@ GLOBAL = {
     "community_raffle_entries", "ce_event_users", "ce_notices", "ce_attendance_config", "ce_attendance_entries",
     "shop_windows", "shop_skus", "shop_bundle_items", "shop_pickup_slots", "shop_order_events",
     "group_migrations", "group_migration_archive",
+    # Installation-wide world state keyed by player/season, not Telegram group.
+    "wf_world", "wf_player", "wf_plot", "wf_kitchen",
+    "beast_world_config", "beast_world_event", "beast_world_players", "beast_world_queue", "beast_world_history", "beast_world_festival_used",
+    "wc_config", "wc_members", "wc_matches", "wc_votes", "wc_positions", "wc_tallies",
+    "wp_settings", "wp_season", "wp_region", "wp_player", "wi_config", "wi_player", "wi_market", "wi_claim",
 }
 SCOPED = {
     **{t: "chat_id" for t in MOVE_CHAT | KEEP_CHAT | RETIRE_CHAT | SPECIAL_CHAT},
@@ -586,7 +591,7 @@ class GroupMigrations:
         count = lambda *tables: sum(counts.get(t, 0) for t in tables)
         lines = [
             title, f"旧群名：{row['old_title'][:80]}",
-            f"配置/白名单：{count('group_settings','trusted_users','moderation_options','mv22_settings','ops_group_rollouts')} 条",
+            f"配置/白名单：{count('group_settings','trusted_users','moderation_options','mv22_settings','ops_group_rollouts','world_group_settings')} 条",
             f"历史统计与审核记录：{count('user_stats','daily_metrics','action_logs','ai_attempt_daily','ai_provider_attempt_daily')} 条",
             f"商城商品、订单及兑换码：{count('community_products','shop_orders','shop_codes')} 条",
             f"抽奖：{count('community_raffles')} 份｜活动：{count('ce_events')} 份｜积分流水：{count('ce_points_ledger')} 条",

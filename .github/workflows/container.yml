@@ -73,6 +73,13 @@ jobs:
           test -x "$CHROMIUM"
           node tests/browser_game_web.cjs
           node tests/browser_game_web_api.cjs
+          if python -c 'from adkiller import __version__; import sys; sys.exit(0 if tuple(map(int, __version__.split("."))) >= (0,3,0) else 1)'; then
+            test -s tests/browser_world_api.cjs
+            node tests/browser_world_api.cjs
+            echo 'Five visual world games: real browser + local signed HTTP, cross-group state and actions passed.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Legacy source before v0.3.0: world games not included.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo 'Real browser + local HTTP multiplayer smoke: passed (synthetic Telegram IDs).' >> "$GITHUB_STEP_SUMMARY"
       - name: Check release tag matches the bot version
         id: source
@@ -134,7 +141,7 @@ jobs:
           FIXTURES: ${{ steps.fixtures.outcome }}
           SMOKE: ${{ steps.candidate_smoke.outcome }}
         run: |
-          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR/PDF/TXT + six game API check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR/PDF/TXT + selected-source game API checks: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [test, image-smoke]
@@ -241,7 +248,7 @@ jobs:
           FIXTURES: ${{ steps.fixtures.outcome }}
           SMOKE: ${{ steps.published_smoke.outcome }}
         run: |
-          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR/PDF/TXT + six game API check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR/PDF/TXT + selected-source game API checks: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: [test, publish, published-smoke]

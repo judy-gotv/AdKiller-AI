@@ -16,6 +16,8 @@ from adkiller.guard import GuardEngine
 from adkiller.llm import UniversalAIClient
 from adkiller.main import build_application
 from adkiller.games_store import KINDS
+from adkiller.worlds_store import WORLD_KINDS
+import time
 
 TOKEN="12345:synthetic"
 GROUPS=(-10023456,-10034567,-10045678,-10056789,-10067890,-10078901)
@@ -40,6 +42,13 @@ async def main():
             engine.get_group_settings(cid,"Synthetic group")
             db.games.configure(cid,enabled=True,seconds=90)
             for kind in KINDS:db.games.configure(cid,kind=kind)
+        engine.ops_v22.store.set_rollout("worlds","public")
+        for cid in GROUPS[:5]:
+            service.worlds.store.configure(cid,"lobby",True)
+            for kind in WORLD_KINDS:service.worlds.store.configure(cid,kind,True)
+        now=time.time()
+        for kind,key in (("beast","start_training"),("chess","round"),("planet","start"),("farm","pace_fast")):
+            service.worlds.store.admin(kind,key,now)
         runner=web.AppRunner(service.application(),access_log=None)
         await runner.setup()
         await web.TCPSite(runner,"127.0.0.1",0).start()

@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.10</h1>
+<h1 align="center">AI-智能广告杀手 v0.3.0</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -10,6 +10,20 @@
 </p>
 
 ---
+
+## v0.3.0 更新：五个大型可视化联机世界
+
+在六款原有棋牌之外新增独立 `/worlds` 大厅，同一机器人已准入的群共享世界进度，复用现有 `/games/` HTTPS 及本机 8787 反代。所有世界配置都在群 `/config → 大型联机世界`，默认关闭，主人全服设置需确认；没有下注、充值、兑换或商城积分联动。
+
+| 世界 | 真实互动与可视化 |
+| --- | --- |
+| 🌾 [农场 + 餐厅供应链](docs/world-farm.md) | 六格农田成长、收获、跨队配送、餐厅实际扣库存烹饪、出餐回补种子、全服经营发展。 |
+| 🧧 [全服打年兽](docs/world-beast.md) | 节庆城门、共享血条、轮流排队、一次性回合票、春联削弱与虚拟鞭炮；备战及除夕决战、演练。 |
+| ♟ [万人投票象棋 · 家乡战](docs/world-chess.md) | 十个自选城市、五局同轮、九轮赛季、可点击合法棋步、每人每回合一票、截止结算与荣耀榜。已测试 1 万条实际 SQLite 投票，不是同时在线压力承诺。 |
+| 🪐 [星球改造计划](docs/world-planet.md) | 12 区地图、全服按大气→海洋→森林推进、探索贡献、养护、赛季接力保留进度。 |
+| ☁ [浮岛天空世界](docs/world-island.md) | 六座漂移岛屿、每日天气与航线、真实航程与到达时间、公共物资交换、虚构阵营占岛竞赛。 |
+
+先开放全局「大型联机世界」试点，然后为对应群启用大厅与游戏；年兽需主人安排活动，象棋需开启一轮，星球需开启赛季。真实世界动作由服务器按时间、资源、成员权限和操作版本校验，数据写入原 SQLite。详见 **[大型联机世界部署与管理](docs/worlds-deploy.md)**。
 
 ## v0.2.10 更新：棋牌 Mini App 启动兼容性
 
@@ -164,11 +178,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.10`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.0`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.10 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.10/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.0 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.0/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest
@@ -331,10 +345,11 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 | `/shop` | 群内 | 浏览本群商品目录（群管开启后可用） |
 | `/raffle` | 群内 | 查看免费抽奖提示；报名请点活动卡片 |
 | `/games` | 群内 | 打开本群免费棋牌大厅（需 HTTPS、试点及群配置） |
+| `/worlds` | 群内 | 打开本群大型联机世界（需 HTTPS、独立试点及群配置） |
 
 ## 📦 GitHub Actions 镜像发布
 
-`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.2`）。工作流检出标签源码、核对版本、运行回归测试，再构建并检查两种架构的镜像。对本版标签，发布前后都会在容器内离线验证中文 OCR、二维码、PDF/TXT 和六种游戏的真实 API；浏览器联机测试也必须通过。正式发布保留版本标签；仅把最新且通过校验的稳定版同时标为 `latest`，重跑历史标签不会将 `latest` 倒退。不会部署线上 Bot。
+`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.2`）。工作流检出标签源码、核对版本、运行回归测试，再构建并检查两种架构的镜像。对本版标签，发布前后都会在容器内离线验证中文 OCR、二维码、PDF/TXT 和六种棋牌及五种联机世界的真实 API；浏览器联机测试也必须通过。正式发布保留版本标签；仅把最新且通过校验的稳定版同时标为 `latest`，重跑历史标签不会将 `latest` 倒退。不会部署线上 Bot。
 
 
 ## 📝 自动封禁、解封申诉与私聊日志

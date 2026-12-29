@@ -15,6 +15,7 @@ from adkiller.guard import GuardEngine
 from adkiller.llm import UniversalAIClient
 from adkiller.main import build_application
 from adkiller.games_store import KINDS
+from adkiller.worlds_store import WORLD_KINDS
 
 TOKEN="12345:offline-test"
 CID=-10042
@@ -43,6 +44,12 @@ async def main():
         engine.ops_v22.store.set_rollout("games","public")
         db.games.configure(CID,enabled=True)
         for kind in KINDS:db.games.configure(CID,kind=kind)
+        engine.ops_v22.store.set_rollout("worlds","public")
+        svc.worlds.store.configure(CID,"lobby",True)
+        for world in WORLD_KINDS:svc.worlds.store.configure(CID,world,True)
+        now=time.time()
+        for world,key in (("beast","start_training"),("chess","round"),("planet","start")):
+            svc.worlds.store.admin(world,key,now)
         runner=web.AppRunner(svc.application(),access_log=None)
         await runner.setup()
         await web.TCPSite(runner,"127.0.0.1",0).start()
@@ -55,8 +62,8 @@ async def main():
                         assert response.status==200 and len(await response.read())>100
                 async with client.post(base+"api",json={"op":"lobby","chat_id":str(CID)}) as response:
                     assert response.status==401
-                async def op(uid,action,**data):
-                    async with client.post(base+"api",json={"op":action,"chat_id":str(CID),**data},
+                async def op(uid,operation,**data):
+                    async with client.post(base+"api",json={"op":operation,"chat_id":str(CID),**data},
                         headers={"Origin":"https://offline.example","X-Telegram-Init-Data":signed(uid)}) as res:
                         result=await res.json()
                         assert res.status==200 and result["ok"],result
@@ -79,6 +86,25 @@ async def main():
                     assert db.games.room(CID,rid)["revision"]>row["revision"]
                     db.games.cancel(db.games.room(CID,rid),time.time(),"offline smoke")
                     print("Offline game: "+kind+" OK",flush=True)
+                for asset in ("worlds/","worlds/worlds.js","worlds/worlds.css",*(f"worlds/world_{k}.{e}" for k in WORLD_KINDS for e in ("js","css"))):
+                    async with client.get(base+asset) as response:
+                        assert response.status==200 and len(await response.read())>100,asset
+                assert len((await op(1,"world_lobby"))["kinds"])==5
+                async def world_action(kind,action,uid=1):
+                    return (await op(uid,"world_action",kind=kind,action=action))["state"]
+                async def view(kind,uid=1):return (await op(uid,"world_view",kind=kind))["state"]
+                f=await world_action("farm",{"type":"join","role":"farm","revision":0});assert f["role"]=="farm"
+                f=await world_action("farm",{"type":"plant","crop":"carrot","slot":0,"revision":f["revision"]});assert f["own"]["plots"][0]["crop"]=="carrot"
+                f=await world_action("farm",{"type":"join","role":"restaurant","revision":0},2);assert f["shared"]["teams"]["farm"]==1
+                b=await view("beast");initial=b["hp"];b=await world_action("beast",{"op":"join","event_id":b["event_id"]});assert b["self"]["your_turn"]
+                b=await world_action("beast",{"op":"couplet","ticket":b["self"]["ticket"],"event_id":b["event_id"]});assert b["hp"]<initial and (await view("beast",2))["hp"]==b["hp"]
+                q=await view("chess");q=await world_action("chess",{"op":"choose","city":q["boards"][0]["red"],"season":q["season"]});match=q["boards"][0];m=match["legal"][0]
+                q=await world_action("chess",{"op":"vote","match_id":match["id"],"ply":match["ply"],"src":m[0],"dst":m[1]});assert q["boards"][0]["my_vote"]==m and (await view("chess",2))["boards"][0]["total"]==1
+                p=await view("planet");p=await world_action("planet",{"op":"explore","season":p["season"]["id"],"revision":p["self"]["revision"],"day":p["self"]["day"],"sector":0});assert p["self"]["balance"]>=2
+                p=await world_action("planet",{"op":"contribute","season":p["season"]["id"],"revision":p["self"]["revision"],"day":p["self"]["day"],"sector":0,"stage":0,"amount":1});assert p["regions"][0]["progress"]==1
+                i=await world_action("island",{"type":"join","faction":"sun","revision":0});initial=i["own"]["inventory"]["grain"]
+                i=await world_action("island",{"type":"gather","revision":i["revision"]});assert i["own"]["inventory"]["grain"]>initial
+                print("Offline five worlds: real shared state and all static assets OK",flush=True)
                 assert db.conn.execute("PRAGMA quick_check").fetchone()[0]=="ok"
         finally:
             await svc.stop()

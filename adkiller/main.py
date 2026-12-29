@@ -111,6 +111,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("appeal", "查看或申请解除群组封禁"),
                 BotCommand("mystatus", "查看自己的处罚与申诉状态"),
                 BotCommand("games", "从原群打开免费棋牌大厅"),
+                BotCommand("worlds", "从原群打开大型联机世界"),
             ],
             scope=BotCommandScopeAllPrivateChats(),
         )
@@ -119,6 +120,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("report", "回复可疑消息私下举报，不会自动封人"),
                 BotCommand("community", "打开群规、资料、活动与贡献面板"),
                 BotCommand("games", "打开本群免费棋牌大厅"),
+                BotCommand("worlds", "打开本群大型联机世界"),
                 BotCommand("shop", "浏览本群商城（群管开启后可用）"),
                 BotCommand("raffle", "查看免费抽奖（群管开启后可用）"),
             ],
@@ -142,6 +144,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("shop", "浏览本群商城"),
                 BotCommand("shopadmin", "管理商品上架及下架"),
                 BotCommand("games", "打开本群免费棋牌大厅"),
+                BotCommand("worlds", "打开本群大型联机世界"),
                 BotCommand("raffle", "管理免费抽奖"),
             ],
             scope=BotCommandScopeAllChatAdministrators(),
@@ -273,6 +276,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     from .module_roles import PATTERN as MODULE_ROLE_PATTERN, handle_role_callback
     from .games_web import GameService
     from .games_panel import PATTERN as GAMES_PATTERN, handle_games_panel, cmd_games
+    from .worlds_panel import PATTERN as WORLDS_PATTERN, callback as handle_worlds_panel, cmd_worlds
 
     app = (
         Application.builder()
@@ -317,6 +321,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     )
     app.add_handler(CommandHandler("config", cmd_config), group=0)
     app.add_handler(CommandHandler("games", cmd_games), group=0)
+    app.add_handler(CommandHandler("worlds", cmd_worlds), group=0)
     app.add_handler(CommandHandler("settopic", cmd_settopic), group=0)
     app.add_handler(CommandHandler("antiraid", cmd_antiraid), group=0)
     app.add_handler(CommandHandler("trust", cmd_trust), group=0)
@@ -348,6 +353,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         (handle_migration_callback, MIGRATION_PATTERN),
         (handle_role_callback, MODULE_ROLE_PATTERN),
         (handle_games_panel, GAMES_PATTERN),
+        (handle_worlds_panel, WORLDS_PATTERN),
     ):
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
     app.add_handler(CallbackQueryHandler(handle_callback), group=0)

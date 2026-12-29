@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>AdKiller AI · 联机世界</title>
+  <link rel="stylesheet" href="worlds.css?v=3">
+  <link rel="stylesheet" href="world_farm.css?v=3">
+  <link rel="stylesheet" href="world_beast.css?v=3">
+  <link rel="stylesheet" href="world_chess.css?v=3">
+  <link rel="stylesheet" href="world_planet.css?v=3">
+  <link rel="stylesheet" href="world_island.css?v=3">
+  <script id="telegram-sdk" src="https://telegram.org/js/telegram-web-app.js" async></script>
+  <script src="worlds.js?v=3" defer></script>
+  <script src="world_farm.js?v=3" defer></script>
+  <script src="world_beast.js?v=3" defer></script>
+  <script src="world_chess.js?v=3" defer></script>
+  <script src="world_planet.js?v=3" defer></script>
+  <script src="world_island.js?v=3" defer></script>
+</head>
+<body>
+  <header class="world-header">
+    <div class="world-brand"><span class="brand-orbit" aria-hidden="true"></span><div><p class="world-kicker">ADKILLER AI · TOGETHER</p><h1>联机世界</h1></div></div>
+    <div id="connection" class="world-connection" data-state="connecting" role="status" aria-live="polite"><span></span><b id="connection-text">正在初始化</b></div>
+  </header>
+  <main class="world-shell">
+    <div id="notice" class="world-notice" role="status" aria-live="polite" hidden></div>
+    <section id="boot" class="world-gate">
+      <div class="world-gate-icon" aria-hidden="true">◎</div>
+      <h2>正在初始化联机世界</h2>
+      <p>请稍候。若长时间停留在此，请从机器人重新打开，或更新 Telegram 客户端。未验证身份时不会加入任何游戏。</p>
+    </section>
+    <section id="gate" class="world-gate" hidden>
+      <div class="world-gate-icon" aria-hidden="true">♢</div>
+      <h2 id="gate-title">从 Telegram 进入联机世界</h2>
+      <p id="gate-message">在已开放联机世界的群内发送 /worlds，从机器人私聊的新入口进入。同一机器人下已开放的群共享同一个世界。</p>
+      <button id="gate-retry" class="world-button" type="button" hidden>重试连接</button>
+      <p class="world-caption">免费娱乐 · 不下注 · 不兑换现金</p>
+    </section>
+    <section id="lobby" hidden>
+      <div class="world-hero">
+        <div class="hero-copy"><p class="world-kicker">一个世界 · 万千伙伴</p><h2>一起创造传奇</h2>
+          <p>从农场到星辰，从棋盘到天空。每一次真实协作都会留下进度。</p>
+          <span class="world-pill"><i></i> 共享世界 · 随时加入</span>
+        </div>
+        <div class="hero-sky" aria-hidden="true"><i class="sky-ring ring-a"></i><i class="sky-ring ring-b"></i><i class="sky-planet"></i><i class="sky-moon"></i><i class="sky-star one"></i><i class="sky-star two"></i><i class="sky-star three"></i></div>
+      </div>
+      <div class="world-section-head"><div><p class="world-kicker">WORLDS</p><h2>选择你的世界</h2><p id="lobby-info" class="world-caption">已开放的游戏将在这里显示。</p></div><button id="lobby-refresh" type="button" class="world-button world-quiet">刷新</button></div>
+      <div id="world-list" class="world-list" aria-live="off"></div>
+    </section>
+    <section id="game" hidden>
+      <div class="world-nav">
+        <button id="world-back" class="world-button world-quiet" type="button">‹ 返回大厅</button>
+        <div class="world-game-title"><p class="world-kicker">LIVE WORLD</p><h2 id="world-name">世界</h2></div>
+        <button id="world-refresh" class="world-button world-quiet" type="button">刷新</button>
+      </div>
+      <div id="world-progress" class="world-progress" aria-live="polite" hidden>正在同步…</div>
+      <div id="world-content" aria-busy="false"></div>
+    </section>
+  </main>
+  <footer class="world-footer">AI-智能广告杀手 · 联机世界 <span>共享进度仅限本机器人 · 免费游玩</span></footer>
+</body>
+</html>

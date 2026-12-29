@@ -1,0 +1,87 @@
+/* Scoped to the farm experience: no styles affect the lobby or other worlds. */
+.farm-world {
+  --fw-ink: #f3f1d9;
+  --fw-muted: #b6c7ad;
+  --fw-leaf: #99dc8e;
+  --fw-gold: #ffd296;
+  --fw-border: #456650;
+  color: var(--fw-ink);
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+}
+.farm-world h2,.farm-world h3,.farm-world h4,.farm-world p { margin: 0; }
+.farm-world h2 {font-size: clamp(1.15rem,4vw,1.65rem);}
+.farm-world h3 {font-size: 1.08rem; margin-bottom: 9px;}
+.farm-world h4 {font-size: 1.01rem;}
+.farm-world .fw-section { border-radius: 17px; background: #1d342a; border: 1px solid var(--fw-border); padding: 13px; min-width:0;}
+.farm-world .fw-note { font-size:.79rem; color:var(--fw-muted); margin: 7px 0 12px; line-height:1.55; overflow-wrap:anywhere;}
+.farm-world .fw-hero { position:relative; overflow:hidden; border-radius:17px; border:1px solid #729365; background:linear-gradient(155deg,#536e42,#1c412f 72%); }
+.farm-world .fw-hero-copy {position:relative; padding:19px 16px 22px; text-shadow:0 1px #203522;}
+.farm-world .fw-hero-copy p {font-size: .84rem;color:#e0e9cc; line-height:1.5;}
+.farm-world .fw-kicker {font-size:.64rem; letter-spacing:.16em; font-weight:700;color:var(--fw-gold);}
+.farm-world .fw-sky {position:relative; height:100px; background:linear-gradient(170deg,#8dbec0,#dbeac0 48%,#7da567 49%,#51764c 100%);}
+.farm-world .fw-sun {position:absolute; right:10%; top:0; color:#fff3bf; font-size:3.1rem;}
+.farm-world .fw-hero-icons {position:absolute; inset:auto 0 4px; text-align:center; white-space:nowrap; font-size:clamp(1.8rem,7vw,3.2rem);}
+.farm-world .fw-map {display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr); gap:5px; align-items:center;}
+.farm-world .fw-map-node {display:grid; justify-items:center; gap:5px; padding:9px 3px; border-radius:13px; background:#284b36; border:1px solid #4d7354; min-width:0; text-align:center;}
+.farm-world .fw-map-node strong {font-size:.85rem;}
+.farm-world .fw-map-icon {font-size:1.9rem;}
+.farm-world .fw-map-node small,.farm-world .fw-map-detail {font-size:.68rem; line-height:1.3;color:#c5d5bd; overflow-wrap:anywhere;}
+.farm-world .fw-arrow {color:var(--fw-gold); font-size:1rem;}
+.farm-world .fw-return {margin-top:10px; padding:11px; border-radius:10px; background:#182b22;display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;font-size:.83rem;color:var(--fw-leaf);}
+.farm-world .fw-return progress {grid-column:1/-1;}
+.farm-world .fw-progress {display:block;width:100%;height:8px;overflow:hidden;border:0;border-radius:8px;background:#0f2119;accent-color:#8ed178;color:#8ed178;}
+.farm-world progress::-webkit-progress-bar {background:#0f2119;border-radius:8px;}
+.farm-world progress::-webkit-progress-value {background:#8ed178;border-radius:8px;}
+.farm-world progress::-moz-progress-bar {background:#8ed178;border-radius:8px;}
+.farm-world .fw-title-accent {display:block;color:var(--fw-gold);margin-bottom:8px;}
+.farm-world .fw-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(70px,1fr));gap:7px;margin:9px 0 4px;}
+.farm-world .fw-metric {text-align:center;min-width:0;background:#162b22;padding:8px 4px;border-radius:10px;border:1px solid #365744;display:grid;gap:3px;}
+.farm-world .fw-metric strong {color:var(--fw-gold);font-size:1.04rem;overflow-wrap:anywhere;}
+.farm-world .fw-metric span {color:var(--fw-muted);font-size:.7rem;}
+.farm-world .fw-stock-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;}
+.farm-world .fw-stock {background:#162b22;border-radius:11px;padding:9px;min-width:0;display:grid;gap:8px;}
+.farm-world .fw-token {display:grid;justify-items:center;text-align:center;font-size:.76rem;gap:3px;min-width:0;}
+.farm-world .fw-token b {overflow-wrap:anywhere;color:var(--fw-gold);}
+.farm-world .fw-token .fw-icon {font-size:1.75rem;}
+.farm-world .fw-role-grid,.farm-world .fw-stations {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+.farm-world .fw-role {display:flex; flex-direction:column;align-items:start;gap:7px;min-width:0;border:1px solid #66895a;border-radius:12px;padding:12px;background:linear-gradient(150deg,#355d3b,#1c3829);}
+.farm-world .fw-role-kitchen {background:linear-gradient(150deg,#6b5135,#372e24);border-color:#a8835c;}
+.farm-world .fw-role-icon {font-size:2rem;}
+.farm-world .fw-role p {font-size:.78rem;line-height:1.5;color:#e1dfca;}
+.farm-world .fw-role .fw-btn {margin-top:auto;width:100%;}
+.farm-world .fw-profile-row {display:flex;justify-content:space-between;gap:8px;font-size:.77rem;flex-wrap:wrap;margin-bottom:6px;color:var(--fw-muted);}
+.farm-world .fw-fields {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
+.farm-world .fw-plot,.farm-world .fw-stove {display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:9px;min-width:0;border-radius:13px;text-align:center; position:relative; overflow:hidden; border:2px solid #806b49;background:repeating-linear-gradient(160deg,#55402d 0 11px,#614831 11px 14px);}
+.farm-world .fw-plot.fw-ripe {border-color:#a4d56f; background:linear-gradient(150deg,#44633a,#36502b);}
+.farm-world .fw-plot.fw-growing {border-color:#739c62;}
+.farm-world .fw-stove {background:linear-gradient(160deg,#5b4c38,#3f352a);border-color:#a17a4b;}
+.farm-world .fw-cooking {border-color:#d39261;background:linear-gradient(150deg,#714933,#483628);}
+.farm-world .fw-stove.fw-ripe {border-color:#abd47a;}
+.farm-world .fw-slot {align-self:start;font-size:.7rem;color:#f9e4bb;border-radius:4px;padding:3px 5px;background:#251f17aa;}
+.farm-world .fw-plant-icon {font-size:2.3rem;line-height:1.2;}
+.farm-world .fw-choices,.farm-world .fw-deliver-options {display:grid;gap:4px;}
+.farm-world .fw-ripe-note {color:#d1edb4;font-size:.75rem;}
+.farm-world .fw-timer {color:#e7d5ad;font-size:.76rem;}
+.farm-world .fw-btn {background:#d7e7ab;border:1px solid #a6c080;color:#203226;border-radius:8px;padding:7px 5px;font-size:.76rem;font-weight:700;cursor:pointer;min-height:39px;line-height:1.25;white-space:normal;overflow-wrap:anywhere;box-shadow:0 1px 0 #172b1a;}
+.farm-world .fw-btn:disabled {opacity:.5;cursor:not-allowed;}
+.farm-world .fw-btn:focus-visible {outline:3px solid #ffd296;outline-offset:2px;}
+.farm-world .fw-recipe {border-radius:9px;background:#241e17aa;padding:6px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-items:center;text-align:left;}
+.farm-world .fw-recipe-note {min-width:0;display:grid;gap:3px;}
+.farm-world .fw-recipe-note strong {font-size:.75rem;overflow-wrap:anywhere;}
+.farm-world .fw-recipe-note small {font-size:.65rem;color:#d8c7af;}
+.farm-world .fw-recipe .fw-btn {max-width:65px;min-width:41px;}
+@media(max-width:460px) {
+  .farm-world .fw-fields {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .farm-world .fw-stations {grid-template-columns:1fr;}
+  .farm-world .fw-map-node {padding:8px 1px;}
+  .farm-world .fw-section {padding:11px;}
+  .farm-world .fw-stock-grid {gap:4px;}
+  .farm-world .fw-stock {padding:5px;}
+  .farm-world .fw-btn {min-height:44px;}
+}
+@media(max-width:320px) {
+  .farm-world .fw-hero-icons {font-size:1.55rem;}
+  .farm-world .fw-role-grid {grid-template-columns:1fr;}
+}

@@ -1,0 +1,83 @@
+/* Original CSS festival scene. Scope all rules to the raid renderer. */
+.beast-world{--bw-gold:#ffca75;--bw-edge:#c46d36;--bw-deep:#291b23;--bw-card:#38242a;--bw-muted:#f0b994;--bw-red:#dd4a42;display:grid;gap:13px;min-width:0;padding:0 0 18px;color:#fff1da;font-family:system-ui,sans-serif}
+.beast-world .bw-header{position:relative;min-width:0;padding:13px 15px 16px;background:linear-gradient(115deg,#702833,#351e26);border:1px solid #a14d35;border-radius:16px}
+.beast-world .bw-kicker{margin:0 0 5px;color:var(--bw-gold);font-size:11px;letter-spacing:.12em;font-weight:750}
+.beast-world h2,.beast-world h3,.beast-world p{margin:0}
+.beast-world h2{font-size:clamp(24px,5.8vw,36px);line-height:1.2;font-weight:800;letter-spacing:.05em}
+.beast-world h3{font-size:17px;line-height:1.4}
+.beast-world .bw-badge{display:inline-block;margin-top:9px;padding:4px 9px;border-radius:999px;background:#0005;color:#ffcf88;border:1px solid #ba6b45;font-size:12px;font-weight:650}
+.beast-world .bw-badge.bw-final{background:#a3312d;color:#fff3d8;border-color:#f0af79}
+.beast-world .bw-badge.bw-won{background:#36513b;color:#f1ffd8;border-color:#9bc67e}
+.beast-world .bw-hero{position:relative;overflow:hidden;min-height:255px;height:clamp(250px,48vw,365px);isolation:isolate;border-radius:16px;border:1px solid #95514a;background:radial-gradient(ellipse at 50% 32%,#e8a35a 0,#a24d44 33%,#5b2942 60%,#281d30 95%)}
+.beast-world .bw-hero-final{background:radial-gradient(ellipse at 50% 37%,#ffba66 0,#b54d39 34%,#792939 64%,#332038 100%)}
+.beast-world .bw-hero-won{background:radial-gradient(ellipse at 50% 35%,#ffd27e,#dd8159 55%,#894e58 100%)}
+.beast-world .bw-moon{position:absolute;left:50%;top:9%;width:min(36%,160px);aspect-ratio:1;transform:translateX(-50%);border-radius:50%;background:radial-gradient(circle at 42% 20%,#fff3c6,#f7ca75 75%,#f2bc60);box-shadow:0 0 38px #ffbd7290;z-index:-1}
+.beast-world .bw-skyline{position:absolute;left:0;right:0;bottom:10%;height:29%;display:flex;align-items:end;gap:3px;opacity:.58;z-index:-1}
+.beast-world .bw-skyline span{position:relative;flex:1;height:45%;min-width:0;background:#311f35;border-radius:4px 4px 0 0}
+.beast-world .bw-skyline span:before{content:"";position:absolute;top:-16px;left:-3px;right:-3px;height:17px;background:#311f35;clip-path:polygon(50% 0,100% 100%,0 100%)}
+.beast-world .bw-skyline span:nth-child(3n){height:76%}
+.beast-world .bw-skyline span:nth-child(4n){height:58%}
+.beast-world .bw-lantern{position:absolute;z-index:2;top:10%;width:38px;height:49px;padding-top:10px;box-sizing:border-box;text-align:center;font-family:serif;color:#ffd37e;font-size:22px;font-weight:bold;border-radius:45%;border:2px solid #f6c477;background:linear-gradient(90deg,#8f2528,#e54d3e 40%,#bc242b);box-shadow:0 0 12px #e87a47aa;transform-origin:top center;animation:bw-sway 5.5s ease-in-out infinite}
+.beast-world .bw-lantern:before{content:"";position:absolute;width:2px;height:28px;left:50%;top:-29px;background:#d6a263}
+.beast-world .bw-lantern:after{content:"";position:absolute;left:50%;top:100%;width:4px;height:17px;background:#e9ae54}
+.beast-world .bw-lantern-left{left:13%}.beast-world .bw-lantern-right{right:13%;animation-delay:-1.5s}
+.beast-world .bw-monster{position:absolute;top:16%;left:50%;width:clamp(160px,43%,260px);height:61%;transform:translateX(-50%);filter:drop-shadow(0 11px 9px #32202c70)}
+.beast-world .bw-face{position:absolute;top:14%;left:7%;right:7%;height:82%;border-radius:48% 48% 43% 43%;border:3px solid #f4be71;background:repeating-linear-gradient(100deg,transparent,transparent 19%,#a5333445 20%,transparent 26%),radial-gradient(ellipse at 52% 34%,#f19e53 0,#e46e42 46%,#b74438 76%,#933040 100%);box-shadow:inset 0 -12px 18px #7e283b75}
+.beast-world .bw-horn{position:absolute;top:-22%;width:23%;height:40%;background:linear-gradient(120deg,#fff0bd,#cf945a);border-radius:80% 10% 30% 20%;z-index:-1;box-shadow:0 0 0 2px #995943}
+.beast-world .bw-horn-l{left:9%;transform:rotate(-28deg)}.beast-world .bw-horn-r{right:9%;transform:scaleX(-1) rotate(-28deg)}
+.beast-world .bw-ear{position:absolute;top:12%;width:30%;height:36%;border:3px solid #f5c279;background:radial-gradient(ellipse,#a83f51,#ed944b);border-radius:55%;z-index:-1}
+.beast-world .bw-ear-l{left:-21%;transform:rotate(-24deg)}.beast-world .bw-ear-r{right:-21%;transform:rotate(24deg)}
+.beast-world .bw-forehead{position:absolute;top:3%;left:50%;transform:translateX(-50%);font-family:serif;color:#ffe5ab;font-size:clamp(19px,4vw,34px);font-weight:bold;line-height:1.4;text-shadow:1px 2px #a03432}
+.beast-world .bw-brow{position:absolute;top:34%;width:31%;height:12%;border-top:7px solid #9f392f;border-radius:50%}
+.beast-world .bw-brow-l{left:12%;transform:rotate(13deg)}.beast-world .bw-brow-r{right:12%;transform:rotate(-13deg)}
+.beast-world .bw-eye{position:absolute;top:40%;width:24%;height:24%;border-radius:50%;background:radial-gradient(circle at 56% 55%,#171c27 0,#171c27 27%,#fff4c6 30%,#ffe29a 55%,#e34e3c 58%);border:2px solid #9f392f;box-shadow:0 0 8px #f6c47470}
+.beast-world .bw-eye-l{left:16%}.beast-world .bw-eye-r{right:16%}
+.beast-world .bw-nose{position:absolute;top:57%;left:50%;transform:translateX(-50%);width:18%;height:12%;border-radius:50% 50% 44% 44%;background:#84372e;box-shadow:inset 1px 2px #f4ac79}
+.beast-world .bw-mouth{position:absolute;top:66%;left:22%;right:22%;height:21%;border-radius:10% 10% 60% 60%;border:2px solid #a83d38;background:#502a34;box-shadow:inset 0 -6px #912b48}
+.beast-world .bw-fang{position:absolute;top:66%;width:10%;height:17%;background:#fff2ca;clip-path:polygon(0 0,100% 0,50% 100%)}
+.beast-world .bw-fang-l{left:24%}.beast-world .bw-fang-r{right:24%}
+.beast-world .bw-hero-won .bw-monster{opacity:.6;transform:translateX(-50%) scale(.85)}
+.beast-world .bw-city{position:absolute;left:0;right:0;bottom:0;height:22%;background:repeating-linear-gradient(90deg,#815049 0,#815049 2px,#56393f 2px,#56393f 38px);border-top:8px solid #a16b4f;box-shadow:inset 0 6px #75504b}
+.beast-world .bw-city:before{content:"";position:absolute;top:-16px;left:0;right:0;height:10px;background:repeating-linear-gradient(90deg,#a16b4f 0,#a16b4f 19px,transparent 19px,transparent 31px)}
+.beast-world .bw-city-gate{position:absolute;left:50%;bottom:0;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;width:36%;height:90%;border-radius:32px 32px 0 0;background:#311f27;border:4px solid #d29a50;color:#ffca75;font-size:13px;letter-spacing:.15em}
+.beast-world .bw-celebrate{position:absolute;z-index:4;left:10%;right:10%;top:54%;text-align:center;padding:12px 5px;border-radius:12px;background:#351b26e8;color:#ffe8a7;font-weight:750;font-size:clamp(15px,4vw,23px);border:1px solid #e7ad55}
+.beast-world .bw-card,.beast-world .bw-meters,.beast-world .bw-timing{display:grid;gap:10px;padding:14px;min-width:0;border-radius:15px;background:linear-gradient(145deg,#402a30,#2a242d);border:1px solid #765047}
+.beast-world .bw-meter{display:grid;gap:7px;min-width:0}
+.beast-world .bw-meter-label{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;font-weight:650}
+.beast-world .bw-meter-label strong{color:var(--bw-gold);white-space:nowrap;font-variant-numeric:tabular-nums}
+.beast-world .bw-track{height:16px;overflow:hidden;border:1px solid #a9634e;background:#1c1720;border-radius:999px}
+.beast-world .bw-fill{height:100%;background:linear-gradient(90deg,#9f2f41,#f06748,#ffbc69);border-radius:999px;box-shadow:0 0 9px #fa805c66;transition:width .35s ease}
+.beast-world .bw-ward .bw-track{height:10px}.beast-world .bw-ward .bw-fill{background:linear-gradient(90deg,#986d38,#e7b64d,#fff1b5)}
+.beast-world .bw-hint,.beast-world small{color:#e5b7a0;font-size:12px;line-height:1.45}
+.beast-world .bw-timing{gap:3px;background:#30252c}
+.beast-world .bw-timing-title{font-weight:700;color:var(--bw-gold)}
+.beast-world .bw-countdown{display:block;margin-top:7px;font-size:15px;color:#ffe2ad;font-variant-numeric:tabular-nums}
+.beast-world .bw-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0}
+.beast-world .bw-stat{display:grid;align-content:start;justify-items:center;gap:5px;padding:10px 4px;background:#38272e;border:1px solid #6e4943;border-radius:12px;min-width:0;text-align:center}
+.beast-world .bw-stat-icon{font-size:19px}.beast-world .bw-number{font-size:clamp(13px,3.7vw,20px);font-weight:800;line-height:1.25;color:#ffda9e;max-width:100%;overflow-wrap:anywhere}
+.beast-world .bw-stat small{font-size:10px;word-break:break-word}
+.beast-world .bw-queue-count{font-size:14px;color:#f1cea4;font-weight:650}
+.beast-world .bw-queue-strip{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:3px}
+.beast-world .bw-slot{display:grid;place-items:center;aspect-ratio:.8;border-radius:5px;border:1px solid #6b4a44;background:#211c24;color:#a6817e;font-size:10px;font-variant-numeric:tabular-nums}
+.beast-world .bw-slot.bw-occupied{background:#8a4a36;color:#ffe4b4;border-color:#ba7650}
+.beast-world .bw-slot.bw-active{background:#d2773d;color:#fff8de;border-color:#ffbb7f}
+.beast-world .bw-slot.bw-own{outline:2px solid #ffe39b;outline-offset:1px}
+.beast-world .bw-cue{padding:9px 10px;border-radius:10px;background:#221b23;color:#e9cab0;font-size:13px}
+.beast-world .bw-cue-your{background:#66392d;border:1px solid #f9b761;color:#ffedbd;font-weight:700;animation:bw-glow 2s ease-in-out infinite}
+.beast-world .bw-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.beast-world .bw-controls{display:grid}
+.beast-world .bw-action{display:grid;gap:4px;justify-items:center;align-content:center;padding:11px 7px;min-height:61px;min-width:0;border:1px solid #b16e47;border-radius:11px;background:#624334;color:#fff2d6;font:inherit;cursor:pointer;transition:filter .15s}
+.beast-world .bw-action .bw-action-title{font-weight:800;font-size:14px}
+.beast-world .bw-action small{font-size:11px;color:#fff2d6;line-height:1.4}
+.beast-world .bw-action.bw-primary{background:linear-gradient(135deg,#c85937,#8c2d41);border-color:#e8a26b}
+.beast-world .bw-action.bw-fire{background:linear-gradient(130deg,#ab3932,#6f2a51);border-color:#c86c56}
+.beast-world .bw-action.bw-couplet{background:linear-gradient(130deg,#b17a39,#714332);border-color:#d5a05a}
+.beast-world .bw-action.bw-secondary{background:#4c3941;border-color:#a28472}
+.beast-world .bw-action:not(:disabled):hover{filter:brightness(1.2)}
+.beast-world .bw-action:focus-visible{outline:3px solid #ffe39b;outline-offset:2px}
+.beast-world .bw-action:disabled{cursor:not-allowed;filter:grayscale(.55);opacity:.53}
+.beast-world .bw-history-row{display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;border-top:1px solid #745048;padding-top:8px;font-size:12px;color:#f7d2b2}
+@keyframes bw-sway{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(5deg)}}
+@keyframes bw-glow{0%,100%{box-shadow:0 0 0 0 #f9b76100}50%{box-shadow:0 0 9px 2px #f9b76145}}
+@media(max-width:450px){.beast-world .bw-header{padding:11px 12px}.beast-world .bw-hero{min-height:225px}.beast-world .bw-card,.beast-world .bw-meters,.beast-world .bw-timing{padding:11px}.beast-world .bw-grid{gap:5px}.beast-world .bw-stat{padding:7px 2px}.beast-world .bw-lantern-left{left:9%}.beast-world .bw-lantern-right{right:9%}.beast-world .bw-queue-strip{gap:2px}.beast-world .bw-number{font-size:13px}}
+@media(prefers-reduced-motion:reduce){.beast-world .bw-lantern,.beast-world .bw-cue-your{animation:none}.beast-world .bw-fill{transition:none}}

@@ -1,0 +1,59 @@
+.island-world{--wi-bg:#102039;--wi-panel:#162a44;--wi-line:#39526b;--wi-light:#e7f4ff;--wi-muted:#9db7ce;--wi-gold:#ffd47e;--wi-aqua:#76e3e9;color:var(--wi-light);display:grid;gap:14px;font-family:inherit;min-width:0}
+.island-world *{box-sizing:border-box}
+.island-world .wi-head{border:1px solid var(--wi-line);border-radius:18px;padding:20px;background:linear-gradient(120deg,#193451,#121d3b 65%,#29365b);overflow:hidden}
+.island-world .wi-head h2{margin:5px 0;color:#fff;font-size:clamp(23px,5vw,32px)}
+.island-world .wi-head p{margin:8px 0;color:var(--wi-muted);font-size:14px}
+.island-world .wi-overline{letter-spacing:.18em;font-size:11px;color:var(--wi-aqua);font-weight:bold}
+.island-world .wi-day{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--wi-gold);font-size:12px;margin-top:14px}
+.island-world .wi-panel{padding:13px;border:1px solid var(--wi-line);border-radius:14px;background:var(--wi-panel);min-width:0}
+.island-world .wi-panel-title{margin:0 0 6px;color:var(--wi-light);font-size:17px}
+.island-world .wi-muted,.island-world .wi-disclaimer{color:var(--wi-muted);font-size:12px;margin:6px 0;line-height:1.45}
+.island-world .wi-disclaimer{text-align:center}
+.island-world .wi-rank{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.island-world .wi-team{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:10px;border:1px solid #5a4e38;border-radius:11px;background:#3d3340;color:#ffdc92;font-size:13px}
+.island-world .wi-team-moon{background:#253c57;color:#b7daff;border-color:#436885}
+.island-world .wi-team-icon{font-size:20px}
+.island-world .wi-map{height:clamp(300px,65vw,470px);position:relative;margin:12px 0;border-radius:13px;overflow:hidden;background:radial-gradient(ellipse at 25% 22%,#36536a80 0%,transparent 27%),radial-gradient(ellipse at 75% 75%,#6d8aab30,transparent 42%),linear-gradient(150deg,#122842,#1b3447 54%,#111c38);border:1px solid #52718b}
+.island-world .wi-map::before{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,transparent 0 39px,#bfe5ff0b 39px 40px),repeating-linear-gradient(90deg,transparent 0 39px,#bfe5ff0b 39px 40px)}
+.island-world .wi-lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.island-world .wi-route{stroke:#7795aa;stroke-width:.55;vector-effect:non-scaling-stroke;stroke-opacity:.8}
+.island-world .wi-corridor{stroke-dasharray:3 2;stroke-width:1}
+.island-world .wi-route-active{stroke:#a9f9f3;stroke-width:2;stroke-opacity:1}
+.island-world .wi-node{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:0;width:54px;min-height:50px;padding:4px 2px;border:1px solid #83aac3;border-radius:32% 45% 37% 40%;background:linear-gradient(#44749b,#273f55);color:white;box-shadow:0 5px 0 #172a3e,0 6px 10px #0006;z-index:2;font-size:9px;line-height:1.15;white-space:nowrap;text-align:center}
+.island-world .wi-node strong{font-size:10px;letter-spacing:-.4px}
+.island-world .wi-node small{font-size:11px;color:#ffe8b0}
+.island-world .wi-isle-icon{font-size:15px;text-shadow:0 2px 2px #0005;color:#c9fbd8}
+.island-world .wi-weather-wind{background:linear-gradient(#537f91,#3b4f62)}
+.island-world .wi-weather-storm{background:linear-gradient(#66557c,#423b61);border-color:#b1a1c9}
+.island-world .wi-current{outline:2px solid var(--wi-gold);outline-offset:2px;z-index:3}
+.island-world button.wi-reachable{border-color:var(--wi-aqua);box-shadow:0 4px 0 #214254,0 0 10px #75e8e778;cursor:pointer}
+.island-world button.wi-node:focus-visible,.island-world button.wi-node:hover{outline:2px solid white;outline-offset:2px;z-index:4}
+.island-world .wi-ship{position:absolute;transform:translate(-50%,-170%);z-index:6;color:#ffe396;font-weight:bold;text-shadow:0 0 7px #ffc95b,0 0 2px black;font-size:19px;pointer-events:none}
+.island-world .wi-map-legend{display:flex;gap:7px 13px;flex-wrap:wrap;color:var(--wi-muted);font-size:11px}
+.island-world .wi-actions,.island-world .wi-offers{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.island-world .wi-button{border:1px solid #526f85;border-radius:10px;background:#21445e;color:var(--wi-light);font-size:13px;line-height:1.3;min-height:38px;cursor:pointer;padding:8px;white-space:normal}
+.island-world .wi-button:disabled,.island-world button.wi-node:disabled{opacity:.42;cursor:not-allowed}
+.island-world .wi-button:not(:disabled):hover,.island-world .wi-button:not(:disabled):focus-visible{border-color:var(--wi-aqua);background:#2d536d}
+.island-world .wi-button-sun{background:#644f36;color:#ffe0a0}
+.island-world .wi-button-moon{background:#3b557a;color:#dcf0ff}
+.island-world .wi-wide{width:100%;margin-top:10px}
+.island-world .wi-routes{display:grid;gap:6px}
+.island-world .wi-route-item{display:flex;gap:8px;align-items:center;justify-content:space-between;background:#102438;border-radius:9px;padding:7px;font-size:12px}
+.island-world .wi-route-item .wi-button{flex-shrink:0;min-width:66px}
+.island-world .wi-track{height:12px;background:#0f2131;border-radius:8px;overflow:hidden}
+.island-world .wi-track-fill{display:block;height:100%;background:linear-gradient(90deg,#60b4da,#9ef3d8);transition:width .3s}
+.island-world .wi-inventory{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:10px 0}
+.island-world .wi-good{display:grid;gap:3px;text-align:center;border:1px solid #31536a;border-radius:8px;padding:8px;background:#102a3e;color:#adc6dc;font-size:12px}
+.island-world .wi-good strong{color:var(--wi-gold);font-size:20px}
+.island-world .wi-stock strong{color:#8de7d7}
+.island-world .wi-offer{font-size:12px}
+.island-world .wi-claim-card{padding:10px;border-radius:10px;border:1px solid #39576b;background:#11273a;margin-top:9px}
+.island-world .wi-claim-title{display:flex;justify-content:space-between;align-items:center;gap:7px}
+.island-world .wi-claim-title span{font-size:11px;color:var(--wi-gold)}
+.island-world .wi-score-row{display:grid;grid-template-columns:46px minmax(0,1fr) 46px;align-items:center;gap:5px;margin-top:7px;font-size:11px;color:#abc5de}
+.island-world .wi-score-row b{text-align:right}
+.island-world .wi-meter{height:7px;overflow:hidden;border-radius:9px;background:#0a1d2a}
+.island-world .wi-meter span{display:block;height:100%;border-radius:9px}
+.island-world .wi-meter-sun{background:#ffc775}
+.island-world .wi-meter-moon{background:#83b4f1}
+@media(min-width:560px){.island-world .wi-node{width:72px;min-height:62px}.island-world .wi-node strong{font-size:12px}.island-world .wi-isle-icon{font-size:20px}}

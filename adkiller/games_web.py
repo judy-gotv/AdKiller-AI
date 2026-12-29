@@ -20,6 +20,7 @@ from aiohttp import web
 
 from .games_store import KINDS, WAIT_TTL, PLAY_TTL, safe_name
 from .group_migration import group_held
+from .worlds_store import WORLD_KINDS, WorldBusy, WorldService
 
 logger = logging.getLogger(__name__)
 AUTH_TTL = 8 * 3600
@@ -110,6 +111,7 @@ class GameService:
         self.global_moves=deque()
         self.entries=OrderedDict()
         self.member_slots=asyncio.Semaphore(12)
+        self.worlds=WorldService(self)
 
     @property
     def ready(self):
@@ -245,6 +247,8 @@ class GameService:
                 raise ValueError
         except ValueError:
             raise ValueError("请从原群 /games 打开") from None
+        if op.startswith("world_"):
+            return await self.worlds.dispatch(op,cid,uid,data)
         if not self.active(cid):
             raise ValueError("棋牌大厅暂未开放或已暂停")
         if not await self.current_member(cid,uid,fresh=op not in {"room","lobby","history"}):
@@ -328,6 +332,8 @@ class GameService:
             return web.json_response(result,headers=SECURITY_HEADERS,dumps=lambda v:json.dumps(v,ensure_ascii=False,allow_nan=False))
         except web.HTTPException:
             raise
+        except WorldBusy as exc:
+            return web.json_response({"ok":False,"error":str(exc)},status=429,headers={**SECURITY_HEADERS,"Retry-After":"10"})
         except (ValueError,TypeError,KeyError,json.JSONDecodeError) as exc:
             msg=str(exc) if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError) else "操作无效"
             # Engine validation messages are fixed or client values; truncate output.
@@ -347,6 +353,16 @@ class GameService:
             return web.FileResponse(UI/key,headers=SECURITY_HEADERS)
         app.router.add_get(prefix,static)
         app.router.add_get(prefix+"{asset:index.html|app.js|style.css}",static)
+        world_assets={"worlds.js","worlds.css",*(f"world_{kind}.{ext}" for kind in WORLD_KINDS for ext in ("js","css"))}
+        async def worlds_static(request):
+            key=request.match_info.get("asset","worlds.html")
+            if key!="worlds.html" and key not in world_assets:
+                raise web.HTTPNotFound()
+            if not (UI/key).is_file():
+                raise web.HTTPNotFound()
+            return web.FileResponse(UI/key,headers=SECURITY_HEADERS)
+        app.router.add_get(prefix+"worlds/",worlds_static)
+        app.router.add_get(prefix+"worlds/{asset:[a-z_.]+}",worlds_static)
         app.router.add_post(prefix+"api",self.handle_api)
         return app
 
@@ -412,10 +428,14 @@ class GameService:
 
     async def run_worker(self):
         last=0
+        last_world=0
         while True:
             try:
                 now=time.time()
                 self.tick(now)
+                if now-last_world>=5:
+                    self.worlds.tick(now)
+                    last_world=now
                 if now-last>=60:
                     self.store.cleanup(now)
                     last=now

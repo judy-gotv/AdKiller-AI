@@ -53,6 +53,7 @@ FEATURES = {
     "commerce": "新版商城",
     "jobs": "任务状态",
     "games": "免费棋牌大厅",
+    "worlds": "大型联机世界",
 }
 ROLLOUT_LABELS = {"off": "关闭", "pilot": "仅试点", "public": "开放"}
 GROUP_LABELS = {"default": "跟随全局", "allow": "试点准入", "pause": "本群暂停"}
