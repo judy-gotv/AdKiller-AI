@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.9</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.10</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -10,6 +10,12 @@
 </p>
 
 ---
+
+## v0.2.10 更新：棋牌 Mini App 启动兼容性
+
+- 避免桌面 Telegram 因官方 JS 网络请求迟迟未完成而停留在「正在连接」。官方 SDK 异步加载；有原始 Telegram 签名启动数据时直接走原有服务端验签与成员检查，不降低认证安全性。
+- 启动失败提供明确提示，游戏入口和静态资源带修订号，减少 WebView / CDN 旧缓存影响。其他查杀、商城、抽奖等功能及数据库保持不变。
+- 已启用棋牌的 Docker 用户升级时保留原 `.env`、`data`、本机 8787 端口映射与 HTTPS 反代即可。详细见 [棋牌部署](docs/games-deploy.md)。
 
 ## v0.2.9 更新一览：文本查杀辅助、独立运维及可视化棋牌
 
@@ -158,11 +164,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.9`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.10`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.9 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.9/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.10 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.10/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest

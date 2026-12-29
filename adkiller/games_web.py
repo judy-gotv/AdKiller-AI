@@ -197,7 +197,7 @@ class GameService:
         return True
 
     def url(self,cid,rid=None):
-        return self.web_url+"?"+urlencode({"chat":str(cid),**({"room":rid} if rid else {})})
+        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"2",**({"room":rid} if rid else {})})
 
     def invite_url(self,cid,rid=None):
         name=getattr(self.bot,"username","")

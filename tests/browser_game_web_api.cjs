@@ -26,11 +26,14 @@ function signed(uid) {
     });
     browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,headless:true,args:['--no-sandbox']});
     const errors=[];
-    async function client(uid,cid,rid,desktop=false){
+    async function prepareClient(uid,cid,rid,desktop=false,{sdkBlocked=false,rawInit=null}={}){
       const p=await browser.newPage({viewport:desktop?{width:1200,height:850}:{width:390,height:844}});
       p.on('pageerror',e=>errors.push(e.message));
-      await p.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'application/javascript',body:
-        'window.Telegram={WebApp:{initData:'+JSON.stringify(signed(uid))+',ready(){},expand(){}}}'}));
+      await p.route('https://telegram.org/js/telegram-web-app.js',r=>{
+        if(sdkBlocked)return; // Deliberately never deliver the external script.
+        return r.fulfill({contentType:'application/javascript',body:
+          'window.Telegram={WebApp:{initData:'+JSON.stringify(signed(uid))+',ready(){},expand(){}}}' });
+      });
       await p.route('https://game.example/**',async r=>{
         const rq=r.request(),u=new URL(rq.url());
         const res=await fetch('http://127.0.0.1:'+port+u.pathname+u.search,{
@@ -41,7 +44,12 @@ function signed(uid) {
         for(const [k,v] of res.headers.entries())if(!['content-length','transfer-encoding','connection','content-encoding'].includes(k))headers[k]=v;
         await r.fulfill({status:res.status,headers,body:Buffer.from(await res.arrayBuffer())});
       });
-      await p.goto('https://game.example/games/?chat='+cid+(rid?'&room='+rid:''));
+      const hash=rawInit===null?'':'#'+new URLSearchParams({tgWebAppData:rawInit,tgWebAppVersion:'8.0',tgWebAppPlatform:'tdesktop'});
+      await p.goto('https://game.example/games/?chat='+cid+(rid?'&room='+rid:'')+hash,{waitUntil:'commit'});
+      return p;
+    }
+    async function client(uid,cid,rid,desktop=false){
+      const p=await prepareClient(uid,cid,rid,desktop);
       await p.getByRole('heading',{name:'斗地主',exact:true}).waitFor();
       if(rid){await p.getByRole('button',{name:'确认加入'}).click();await p.getByText('等待玩家',{exact:true}).waitFor();}
       return p;
@@ -59,6 +67,23 @@ function signed(uid) {
       await p.locator('#hand [data-card]').first().waitFor();
       return [p,...others];
     }
+    // Real server, deliberately stalled Telegram SDK: a valid signed launch fragment
+    // must operate without waiting for the external network. No auth bypass.
+    const blocked=await prepareClient(4,'-10023456',null,true,{sdkBlocked:true,rawInit:signed(4)});
+    await blocked.getByRole('heading',{name:'斗地主',exact:true}).waitFor({timeout:5000});
+    assert.equal(await blocked.locator('#connection-text').textContent(),'已连接');
+    await blocked.close();
+    const unsigned=await prepareClient(4,'-10023456',null,true,{sdkBlocked:true});
+    await unsigned.getByRole('heading',{name:'从 Telegram 进入棋牌大厅'}).waitFor({timeout:5000});
+    assert.equal(await unsigned.locator('#connection-text').textContent(),'未登录');
+    await unsigned.close();
+    const invalid=await prepareClient(4,'-10023456',null,true,{sdkBlocked:true,rawInit:signed(4).replace(/hash=[0-9a-f]+/,'hash='+'0'.repeat(64))});
+    await invalid.getByText('Telegram 登录校验失败，请重新打开',{exact:true}).waitFor({timeout:5000});
+    assert.equal(await invalid.locator('.game').count(),0);
+    assert.equal(await invalid.locator('#connection-text').textContent(),'身份或大厅校验失败');
+    await invalid.close();
+    console.log('Blocked SDK, signed launch fallback, unauthenticated gate and invalid signature verified.');
+
     let pages=await create('斗地主','-10023456',3);
     const [host,peer]=pages;
     await host.getByRole('button',{name:'叫3分'}).click();

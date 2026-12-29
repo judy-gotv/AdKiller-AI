@@ -7,20 +7,26 @@
   };
   const PHASES = {waiting:"等待玩家",playing:"对局中",finished:"已结束"};
   const params = new URLSearchParams(location.search);
-  const webApp = globalThis.Telegram?.WebApp;
-  const initData = webApp?.initData || "";
-  const startParam = new URLSearchParams(initData).get("start_param") || "";
+  // Telegram attaches raw signed launch data to the URL fragment. The official
+  // SDK is helpful but may never arrive in a desktop WebView with separate
+  // proxy settings. Only the backend verifies these bytes and group membership.
+  let initData = "";
+  function rawLaunchData() {
+    const launch = new URLSearchParams(String(location.hash || "").replace(/^#/, ""));
+    const values = launch.getAll("tgWebAppData");
+    return values.length === 1 && values[0].length <= 8192 ? values[0] : "";
+  }
   const parseGroup = x => {
     const v = String(x || "");
     if (/^-[1-9][0-9]{0,18}$/.test(v)) return v;
     const m = /^g[_-]?([1-9][0-9]{0,18})$/.exec(v);
     return m ? "-" + m[1] : "";
   };
-  let chatId = parseGroup(params.get("chat")) || parseGroup(startParam);
+  let chatId = parseGroup(params.get("chat"));
   let roomId = params.get("room") || "";
   if (roomId.length > 128) roomId = "";
   let inviteRoomId = roomId; roomId = "";
-  let section = "lobby";
+  let section = "gate";
   let room = null;
   let selected = new Set();
   let rankVisible = false;
@@ -44,7 +50,7 @@
   const empty = text => el("p", "empty", text);
   const show = name => {
     section = name;
-    ["gate","lobby","history","room"].forEach(id => $(id).hidden = name !== id);
+    ["boot","gate","lobby","history","room"].forEach(id => $(id).hidden = name !== id);
   };
   function connection(state, text) {
     $("connection").dataset.state = state;
@@ -112,7 +118,8 @@
       } else if (Array.isArray(data.lobby)) renderLobby(data);
       if (!silent) notice("");
     } catch (err) {
-      if (!err.server || op === "room") connection("offline",err.server?"牌桌同步失败":"连接中断");
+      if (!err.server || op === "room" || $("connection").dataset.state !== "online")
+        connection("offline", err.server ? (op === "room" ? "牌桌同步失败" : "身份或大厅校验失败") : "连接中断");
       if (!silent || !err.server || op === "room") notice(err.name === "AbortError" ? "通信超时。请等待重连，勿重复出牌。" : str(err.message || "连接异常"), true);
     } finally {
       busy = false;
@@ -416,8 +423,25 @@
   $("clear-selection").addEventListener("click",()=>{selected.clear();for(const b of $("hand").querySelectorAll("button"))b.setAttribute("aria-pressed","false");updateActionButtons();});
   document.addEventListener("visibilitychange",()=>{if(!document.hidden){clearTimeout(pollTimer);poll();}});
   setInterval(updateClock,500);
-  if(!initData) {connection("offline","未登录");show("gate");return;}
-  try {webApp.ready();webApp.expand();} catch (_) { /* optional Telegram viewport helpers */ }
-  show("lobby");
-  perform("lobby");
+  // Do not let a delayed or unavailable SDK block our own deferred script.
+  // If launch data was already accepted, a later SDK cannot switch identity.
+  let viewportReady = false;
+  function initialize() {
+    const webApp = globalThis.Telegram?.WebApp;
+    if (webApp && !viewportReady) {
+      viewportReady = true;
+      try { webApp.ready(); webApp.expand(); } catch (_) { /* optional viewport helpers */ }
+    }
+    if (initData) return;
+    initData = typeof webApp?.initData === "string" && webApp.initData
+      ? webApp.initData : rawLaunchData();
+    if (!initData) { connection("offline", "未登录"); show("gate"); return; }
+    chatId = chatId || parseGroup(new URLSearchParams(initData).get("start_param"));
+    connection("connecting", "正在验证身份");
+    show("lobby");
+    perform("lobby");
+  }
+  // Covers a late SDK providing data not present in the current fragment.
+  $("telegram-sdk").addEventListener("load", initialize);
+  initialize();
 })();
