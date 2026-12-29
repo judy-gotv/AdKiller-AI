@@ -110,6 +110,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("start", "打开AI-智能广告杀手主控台（AI配置/运行战报/换头像）"),
                 BotCommand("appeal", "查看或申请解除群组封禁"),
                 BotCommand("mystatus", "查看自己的处罚与申诉状态"),
+                BotCommand("games", "从原群打开免费棋牌大厅"),
             ],
             scope=BotCommandScopeAllPrivateChats(),
         )
@@ -117,6 +118,7 @@ async def _post_init(app: Application) -> None:
             [
                 BotCommand("report", "回复可疑消息私下举报，不会自动封人"),
                 BotCommand("community", "打开群规、资料、活动与贡献面板"),
+                BotCommand("games", "打开本群免费棋牌大厅"),
                 BotCommand("shop", "浏览本群商城（群管开启后可用）"),
                 BotCommand("raffle", "查看免费抽奖（群管开启后可用）"),
             ],
@@ -139,6 +141,7 @@ async def _post_init(app: Application) -> None:
                 BotCommand("start", "查看AI-智能广告杀手群内快捷指引"),
                 BotCommand("shop", "浏览本群商城"),
                 BotCommand("shopadmin", "管理商品上架及下架"),
+                BotCommand("games", "打开本群免费棋牌大厅"),
                 BotCommand("raffle", "管理免费抽奖"),
             ],
             scope=BotCommandScopeAllChatAdministrators(),
@@ -223,6 +226,7 @@ async def _post_init(app: Application) -> None:
             engine.claim_code,
         )
 
+    await engine.games.start(app.bot)
     app.bot_data["community"].start(app.bot)
     engine.community_extensions.start(app.bot)
     engine.ops_v22.start_runtime(app)
@@ -235,6 +239,7 @@ async def _post_shutdown(app: Application) -> None:
     if worker is not None:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+    await engine.games.stop()
     await engine.ops_v22.stop_runtime()
     await engine.community_extensions.stop()
     await app.bot_data["community"].stop()
@@ -266,6 +271,8 @@ def build_application(engine: GuardEngine, token: str) -> Application:
     from .ops_v22 import OPS_V22_PATTERN, OpsV22, ops_v22_callback
     from .shop_panel import SHOP_CALLBACK_PATTERN, handle_shop_callback
     from .module_roles import PATTERN as MODULE_ROLE_PATTERN, handle_role_callback
+    from .games_web import GameService
+    from .games_panel import PATTERN as GAMES_PATTERN, handle_games_panel, cmd_games
 
     app = (
         Application.builder()
@@ -276,6 +283,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         .build()
     )
     engine.ops_v22 = OpsV22(engine)
+    engine.games = GameService(engine, token)
     engine.community_extensions = CommunityExtensions(engine)
     app.bot_data["engine"] = engine
     app.bot_data["startup_time"] = time.time()
@@ -308,6 +316,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         group=0,
     )
     app.add_handler(CommandHandler("config", cmd_config), group=0)
+    app.add_handler(CommandHandler("games", cmd_games), group=0)
     app.add_handler(CommandHandler("settopic", cmd_settopic), group=0)
     app.add_handler(CommandHandler("antiraid", cmd_antiraid), group=0)
     app.add_handler(CommandHandler("trust", cmd_trust), group=0)
@@ -338,6 +347,7 @@ def build_application(engine: GuardEngine, token: str) -> Application:
         (handle_sample_callback, SAMPLE_PATTERN),
         (handle_migration_callback, MIGRATION_PATTERN),
         (handle_role_callback, MODULE_ROLE_PATTERN),
+        (handle_games_panel, GAMES_PATTERN),
     ):
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
     app.add_handler(CallbackQueryHandler(handle_callback), group=0)

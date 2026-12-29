@@ -31,7 +31,7 @@ PAGE_SIZE = 6
 # rewrite. The target may not contain ANY existing scoped data, even if its
 # configuration row was removed.
 MOVE_CHAT = {
-    "trusted_users", "moderation_options", "appeal_routes",
+    "trusted_users", "moderation_options", "appeal_routes", "game_settings", "game_rank_visibility",
     "action_logs", "wb_false_positives", "daily_metrics", "captcha_recovery_metrics",
     "community_flags", "community_products", "community_raffles",
     "ce_settings", "ce_resources", "ce_onboarding", "ce_events", "ce_announcements", "ce_badges",
@@ -46,7 +46,7 @@ MOVE_CHAT_ALT = {"mv22_settings", "mv22_samples", "mv22_sample_runs"}
 # Source-bound evidence, old moderation cards/penalty tokens and historical
 # session/message IDs remain under the original ID. Do not blindly retarget.
 KEEP_CHAT = {
-    "layered_review_slots", "repeat_suspects", "wb_queue", "wb_reporters", "wb_seen", "wb_penalty",
+    "game_rooms", "layered_review_slots", "repeat_suspects", "wb_queue", "wb_reporters", "wb_seen", "wb_penalty",
     "wb_batches", "ban_appeals", "sample_sources", "sample_action_receipts", "sample_task_choices",
     "sample_review_history", "ai_safety_reviews", "audit_cache_revisions",
     "review_session_history", "review_message_revision",
@@ -61,7 +61,7 @@ KEEP_CHAT_ALT = {
 RETIRE_CHAT = {"pending_captchas", "pending_deletes"}
 SPECIAL_CHAT = {"group_settings", "user_stats"}
 GLOBAL = {
-    "kv_meta", "action_update_receipts", "forwarded_samples", "ops_rollouts",
+    "game_seats", "kv_meta", "action_update_receipts", "forwarded_samples", "ops_rollouts",
     "sample_tasks", "sample_task_prompts", "sample_history_migrations",
     "community_raffle_entries", "ce_event_users", "ce_notices", "ce_attendance_config", "ce_attendance_entries",
     "shop_windows", "shop_skus", "shop_bundle_items", "shop_pickup_slots", "shop_order_events",

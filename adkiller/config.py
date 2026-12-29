@@ -63,6 +63,9 @@ class AppConfig:
     db_path: str = os.getenv("DB_PATH", "data/adkiller.db").strip()
     cas_api_key: str = os.getenv("CAS_API_KEY", "").strip()
     log_level: str = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+    games_web_url: str = os.getenv("GAMES_WEB_URL", "").strip()
+    games_web_host: str = os.getenv("GAMES_WEB_HOST", "0.0.0.0").strip()
+    games_web_port: str = os.getenv("GAMES_WEB_PORT", "8787").strip()
 
     def validate(self) -> None:
         if not self.telegram_bot_token:

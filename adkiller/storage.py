@@ -14,6 +14,7 @@ from .addons_store import AddonStore
 from .appeals import ModerationStore
 from .review_lifecycle import ReviewLifecycle
 from .module_roles import ModuleRoles
+from .games_store import GamesStore
 
 LAYERED_REVIEW_LIMITS = (3, 5, 10)
 
@@ -72,6 +73,7 @@ class Storage:
         self.addons = AddonStore(self.conn)
         self.moderation = ModerationStore(self.conn)
         self.module_roles = ModuleRoles(self.conn)
+        self.games = GamesStore(self.conn)
         if os.name != "nt":
             for p in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
                 if p.exists():

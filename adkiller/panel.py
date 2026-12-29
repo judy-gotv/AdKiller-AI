@@ -682,6 +682,7 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
              InlineKeyboardButton("♻️ 审核缓存 ▸",callback_data=f"cfg:cache_menu:{cid}")],
             [InlineKeyboardButton("⏱ Telegram 限流处理 ▸",callback_data=f"cfg:rate_menu:{cid}")],
             [InlineKeyboardButton("🔎 漏杀原因查询 ▸", callback_data=f"cfg:diagnosis_menu:{cid}")],
+            [InlineKeyboardButton("🀄 免费棋牌娱乐大厅 ▸", callback_data=f"games:home:{cid}")],
             [InlineKeyboardButton("🪪 冒充管理员预警 ▸",callback_data=f"cfg:imp_menu:{cid}")],
             [
                 InlineKeyboardButton(
@@ -961,6 +962,10 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     args = getattr(context, "args", None) or []
+    if len(args) == 1 and args[0].startswith("games_"):
+        from .games_panel import games_start
+        if await games_start(update,context):
+            return
     if len(args) == 1 and args[0].startswith("shop_"):
         from .shop_panel import shop_start
 
