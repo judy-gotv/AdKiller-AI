@@ -20,6 +20,7 @@ from telegram.error import TelegramError
 
 from .module_roles import module_allowed
 from .rules import evaluate_basic_rules
+from .text_evidence import FLAGS as TEXT_FLAGS, LABELS as TEXT_LABELS
 from .xray import MessageXRay, normalize_and_detect_obfuscation
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ _CONFIG = {
     "qr": (0, 0, 1),
     "image_sim": (0, 0, 1),
     "document_scan": (0, 0, 1),
+    **{flag: (0, 0, 1) for flag in TEXT_FLAGS},
 }
 _MEDIUM_CASES = {
     "ai_text", "ai_vision", "edited_ai", "basic_rules", "spam_cache",
@@ -512,12 +514,14 @@ def _home(engine, cid: int, bot, note: str = ""):
         [b(f"图片相似度：{'开' if opts['image_sim'] and active else '关'}", "image_sim"),
          b(f"PDF/TXT：{'开' if opts['document_scan'] and active else '关'}", "document_scan")],
         [b("清空本群图片特征", "image_clearask")],
+        [b(f"{TEXT_LABELS[flag]}：{'开' if opts[flag] and active else '关'}", flag) for flag in TEXT_FLAGS],
     ]
     if remaining:
         rows.append([b("提前结束本轮守护", "raid_clear")])
     if getattr(bot, "username", None):
         rows.append([InlineKeyboardButton("私聊：审核样本测试", url=f"https://t.me/{bot.username}?start=mv22_{abs(cid)}")])
         rows.append([InlineKeyboardButton("私聊：阶梯处置回执", url=f"https://t.me/{bot.username}?start=mv22t_{abs(cid)}")])
+        rows.append([InlineKeyboardButton("私聊：文本风险复核记录", url=f"https://t.me/{bot.username}?start=mv22x_{abs(cid)}")])
     rows.append([InlineKeyboardButton("返回主面板", callback_data=f"cfg:open:{cid}")])
     if not engine.llm.is_configured:
         outage = "未配置模型"
@@ -552,7 +556,9 @@ def _home(engine, cid: int, bot, note: str = ""):
         f"已扫描 {media_status[2]}，发现 {media_status[3]}，未完成/部分 {media_status[4]}。"
         "最多 2 MiB、PDF 前3页；本地解析文字和二维码，仅人工复核，不把提取的文档内容发给 AI。\n"
         f"最近48小时媒体复核提示（{len(recent_media)} 条）：\n{recent_text}\n"
-        "开放审核工作台试点的群可在工作台查看对应复核候选。"
+        "开放审核工作台试点的群可在工作台查看对应复核候选。\n"
+        "文本增强：拆分式广告（同人同话题60秒），伪装链接（本地比较域名），变形广告（有限规范化）。"
+        "独立于AI范围产生人工复核候选，不改变分数、处罚或发送给AI的内容。不访问链接。"
 
 
     )
@@ -631,9 +637,19 @@ async def _authorized(engine, bot, cid, sender, module="review") -> bool:
     ) and await module_allowed(engine, bot, cid, sender.id, module, member=member, require_restrict=True)
 
 
+def _text_records(engine, cid):
+    records = engine.storage.conn.execute(
+        "SELECT reason FROM action_logs WHERE chat_id=? AND trigger_type='text_evidence_review' "
+        "AND created_at>=? ORDER BY id DESC LIMIT 8", (cid, time.time()-7*86400)).fetchall()
+    text = "文本风险复核记录（近7天最新8条；不是处置结果）\n" + ("\n".join(
+        str(row[0])[:260] for row in records) or "暂无")
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton("刷新", callback_data=f"mv22:{cid}:text_records")]])
+
+
 async def handle_start(update, context) -> bool:
     args = list(getattr(context, "args", ()) or [])
-    if len(args) != 1 or not re.fullmatch(r"mv22t?_\d{1,19}", args[0]):
+    if len(args) != 1 or not re.fullmatch(r"mv22[tx]?_\d{1,19}", args[0]):
         return False
     msg = getattr(update, "effective_message", None) or getattr(update, "message", None)
     sender = getattr(update, "effective_user", None)
@@ -645,7 +661,10 @@ async def handle_start(update, context) -> bool:
     if not await _authorized(engine, context.bot, cid, sender):
         await msg.reply_text("此面板仅限有管理权限的用户使用。")
         return True
-    text, keyboard = _tier_receipts(engine, cid) if receipts else _samples(engine, cid)
+    if args[0].startswith("mv22x_"):
+        text, keyboard = _text_records(engine, cid)
+    else:
+        text, keyboard = _tier_receipts(engine, cid) if receipts else _samples(engine, cid)
     await msg.reply_text(text, reply_markup=keyboard)
     return True
 
@@ -662,19 +681,19 @@ async def handle_panel(update, context) -> None:
     if (
         (not private and q.message.chat.id != cid)
         or not await _authorized(engine, context.bot, cid, q.from_user,
-            "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers"} else "review")
+            "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers", *TEXT_FLAGS} else "review")
     ):
         await q.answer("没有权限", show_alert=True)
         return
-    if (action.startswith("sample") or action in {"cancel", "tier_receipts"}) and not private:
+    if (action.startswith("sample") or action in {"cancel", "tier_receipts", "text_records"}) and not private:
         await q.answer("请在私聊中操作", show_alert=True)
         return
-    if not pilot_moderation(engine, cid) and action not in {"home", "samples", "cancel", "sample_delete", "tier_receipts"}:
+    if not pilot_moderation(engine, cid) and action not in {"home", "samples", "cancel", "sample_delete", "tier_receipts", "text_records"}:
         await q.answer("此群未开放该功能。请在试点面板启用。", show_alert=True)
         return
     await q.answer()
     if not await _authorized(engine, context.bot, cid, q.from_user,
-            "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers"} else "review"):
+            "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers", *TEXT_FLAGS} else "review"):
         return
     if action == "tier_receipts":
         text, keyboard = _tier_receipts(engine, cid)
@@ -684,7 +703,19 @@ async def handle_panel(update, context) -> None:
             pass
         return
     note = ""
-    if action in {"raid", "escalation", "high_risk_direct", "ocr", "qr", "image_sim", "document_scan"}:
+    if action == "text_records":
+        text, keyboard = _text_records(engine, cid)
+        try:
+            await q.edit_message_text(text, reply_markup=keyboard)
+        except TelegramError:
+            pass
+        return
+    if action in TEXT_FLAGS:
+        new = 1 - store.settings(cid)[action]
+        store.set(cid, action, new)
+        engine.text_evidence.clear(cid)
+        note = f"已保存：{TEXT_LABELS[action]}{'开启' if new else '关闭'}。仅人工复核。"
+    elif action in {"raid", "escalation", "high_risk_direct", "ocr", "qr", "image_sim", "document_scan"}:
         new = 1 - store.settings(cid)[action]
         available = media_support()
         if new and ((action == "ocr" and not available[0]) or (action == "qr" and not available[1])):

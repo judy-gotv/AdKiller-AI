@@ -42,6 +42,7 @@ from .media_evidence import MediaEvidence, perceptual_hashes, photo_supported, d
 from .moderation_rate import ModerationRateLimiter, RateActionSkipped, RateActionUncertain, RetryProof, is_definite_rejection
 from .order import MessageOrder
 from .review_diagnosis import DiagnosisStore, current_decision
+from .text_evidence import TextEvidence, FLAGS as TEXT_EVIDENCE_FLAGS
 from .review_lifecycle import ReviewObservation, ReviewSuperseded, actor_of, timestamp
 from .rules import evaluate_basic_rules
 from .storage import GroupSettings, Storage
@@ -515,6 +516,7 @@ class GuardEngine:
         self.captcha = SimpleCaptchaManager(storage=storage, timeout_seconds=90)
         self.mod_v22 = ModerationV22(storage.conn)
         self.media_evidence = MediaEvidence(storage.conn, storage.review_lifecycle)
+        self.text_evidence = TextEvidence(storage.review_lifecycle.current)
         self.audit_cache = AuditCacheRevisions(storage.conn)
         self.moderation_rate = ModerationRateLimiter(storage.conn)
         self.impersonation = ImpersonationWatch(self)
@@ -2623,6 +2625,26 @@ class GuardEngine:
                 or xray.media_type or xray.poll_info or xray.obfuscation_flags
             )
 
+        # Additional opt-in local evidence, after current exemption checks and
+        # serialized message selection. This never alters AI scope, scores,
+        # cache keys or enforcement; only the current source can be queued.
+        if ordinary_member and any(mod.get(flag) for flag in TEXT_EVIDENCE_FLAGS):
+            try:
+                if self.audit_cache_revision(cid) == cache_revision:
+                    hits = self.text_evidence.inspect(
+                        msg, token, cache_revision, gs.dry_run, mod, edited=is_edited)
+                    if hits:
+                        self._assert_review_current()
+                        kinds = ",".join(kind for kind, _ in hits)
+                        reason = "；".join(detail for _, detail in hits)
+                        if gs.dry_run:
+                            reason = "试运行拟复核：" + reason
+                        self.storage.log_action(cid, actor_id, None, str(actor_id),
+                            "text_evidence_review", 0, f"原群 {cid} #{msg.message_id} [{kinds}] {reason}", "", True)
+                        if not gs.dry_run:
+                            self._queue_review(msg, "text_evidence_review", reason)
+            except sqlite3.Error:
+                logger.warning("本地文本复核记录暂不可用，继续原审核")
         self.order.release()
         failed = True
         try:

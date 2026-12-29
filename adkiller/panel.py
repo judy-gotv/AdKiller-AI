@@ -966,7 +966,7 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
         if await shop_start(update, context):
             return
-    if len(args) == 1 and args[0].startswith(("mv22_", "mv22t_")):
+    if len(args) == 1 and args[0].startswith(("mv22_", "mv22t_", "mv22x_")):
         from .moderation_v22 import handle_start
 
         if await handle_start(update, context):
