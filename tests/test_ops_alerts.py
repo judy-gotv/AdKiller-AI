@@ -113,6 +113,8 @@ class AlertTests(unittest.IsolatedAsyncioTestCase):
         self.bot.send_message.assert_not_awaited()
         gs=self.engine.get_group_settings(CHAT); gs.log_chat_id=ADMIN; self.storage.save_group(gs)
         self.storage.moderation.set_enabled(CHAT,"dm_log",True)
+        self.alerts.bind(CHAT,ADMIN)
+        self.bot.get_chat_member.return_value=NS(status="administrator",can_restrict_members=True,user=NS(id=ADMIN,is_bot=False))
         q=await self.press(f"ox:alertnotify:{CHAT}:c:on")
         self.assertIn("已开启私信提醒",q.edit_message_text.call_args.args[0])
         await self.alerts.report(self.bot,CHAT,"announcement",resource=1)
@@ -239,3 +241,64 @@ class AlertTests(unittest.IsolatedAsyncioTestCase):
             self.alerts.record(CHAT,"announcement",resource=n+1)
         count=self.storage.conn.execute("SELECT COUNT(*) FROM ops_incidents WHERE chat_id=?",(CHAT,)).fetchone()[0]
         self.assertEqual(count,200)
+
+    async def test_independent_recipient_and_revocation(self):
+        # Existing routine log binding remains untouched.
+        gs=self.engine.get_group_settings(CHAT); gs.log_chat_id=777; self.storage.save_group(gs)
+        self.storage.moderation.set_enabled(CHAT,"dm_log",False)
+        self.bot.get_chat_member.return_value=NS(status="administrator",can_restrict_members=True,user=NS(id=ADMIN,is_bot=False))
+        q=await self.press(f"ox:alertself:{CHAT}")
+        self.assertIn("已绑定本人",q.edit_message_text.call_args.args[0])
+        self.assertEqual(self.alerts.recipient(CHAT),ADMIN)
+        self.assertFalse(self.alerts.notify_enabled(CHAT))
+        self.assertEqual(self.engine.get_group_settings(CHAT).log_chat_id,777)
+        q=await self.press(f"ox:alertnotify:{CHAT}:c:on")
+        self.assertIn("已开启私信提醒",q.edit_message_text.call_args.args[0])
+        await self.alerts.report(self.bot,CHAT,"ai")
+        self.assertEqual(self.bot.send_message.call_args.args[0],ADMIN)
+        with self.storage.conn:
+            self.storage.conn.execute("UPDATE ops_incident_settings SET last_attempt=0")
+        self.bot.get_chat_member.return_value=NS(status="member",user=NS(id=ADMIN,is_bot=False))
+        await self.alerts.report(self.bot,CHAT,"ai_conflict")
+        self.assertEqual(self.bot.send_message.await_count,1)
+        self.assertTrue(self.alerts.page(CHAT,"ai_conflict"))
+
+    async def test_cost_panel_actual_model_snapshot_and_alert(self):
+        cost=self.engine.ai_usage.cost
+        q=await self.press(f"ox:costcur:{CHAT}:USD")
+        self.assertIn("已保存币种",q.edit_message_text.call_args.args[0])
+        q=await self.press(f"ox:cost:{CHAT}:day")
+        self.assertIn("AI 费用估算",q.edit_message_text.call_args.args[0])
+        cost.set_rate(CHAT,"primary","test-model",1000000,2000000)
+        r=self.engine.ai_usage.reserve(CHAT,[{"role":"user","content":"test"}],model="test-model")
+        cost.set_rate(CHAT,"primary","test-model",9000000,9000000)
+        self.engine.ai_usage.finish(r,(100,20,0),succeeded=True)
+        r=self.engine.ai_usage.reserve(CHAT,[{"role":"user","content":"test"}],model="other-model")
+        self.engine.ai_usage.finish(r,(20,0,0),succeeded=True)
+        r=self.engine.ai_usage.reserve(CHAT,[{"role":"user","content":"test"}],model="test-model")
+        self.engine.ai_usage.finish(r,(20,0,0),succeeded=False,cost_known=False)
+        from adkiller.ai_usage import utc_day
+        rows=cost.rows(CHAT,utc_day())
+        by_model={x[1]:tuple(x[2:]) for x in rows}
+        self.assertEqual(by_model["test-model"],(2,1,0,1,100,20,140))
+        self.assertEqual(by_model["other-model"],(1,0,1,0,20,0,0))
+        self.assertEqual(cost.total(CHAT,utc_day()),140)
+        self.assertEqual(cost.total(OTHER,utc_day()),0)
+        cost.set_limit(CHAT,"daily",140)
+        await self.engine.ops_v22._cost_tick(self.bot)
+        await self.engine.ops_v22._cost_tick(self.bot)
+        self.assertEqual(self.alerts.page(CHAT,"ai_cost")[0]["count"],1)
+        q=await self.press(f"ox:cost:{CHAT}:month")
+        self.assertIn("0.00014",q.edit_message_text.call_args.args[0])
+        with self.assertRaises(ValueError):
+            cost.set_currency(CHAT,"CNY")
+
+    async def test_cost_real_guard_model_usage(self):
+        cost=self.engine.ai_usage.cost
+        cost.set_rate(CHAT,"primary","test-model",1000000,1000000)
+        self.llm.client.chat.completions.create=AsyncMock(return_value=response())
+        self.bot.get_chat_member.return_value=NS(status="member")
+        msg=_fake_msg(chat_id=CHAT,user_id=500,msg_id=12,text="ordinary text review")
+        await self.engine.handle_message(NS(message=msg,edited_message=None),NS(bot=self.bot))
+        from adkiller.ai_usage import utc_day
+        self.assertEqual(cost.total(CHAT,utc_day()),23)

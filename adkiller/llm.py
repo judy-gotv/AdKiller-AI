@@ -532,15 +532,18 @@ class UniversalAIClient:
     async def _request(self, client, model, messages, chat_id, *, validate, route=None, purpose="review", retry=False):
         try:
             reservation = self.usage_store.reserve(chat_id,messages,route=route or self._provider_route,
-                                                    purpose=purpose,retry=retry) if self.usage_store else None
+                                                    purpose=purpose,retry=retry,model=model) if self.usage_store else None
         except sqlite3.Error as exc:
             raise AIBudgetExceeded("无法核实 AI 用量额度") from exc
         usage = None
+        cost_known = False
         succeeded = False
         settled = False
         try:
             resp = await client.chat.completions.create(model=model,messages=messages,timeout=self.timeout)
             usage = _extract_usage(resp)
+            raw_usage=getattr(resp,"usage",None)
+            cost_known=all(type(getattr(raw_usage,key,None)) is int and getattr(raw_usage,key)>=0 for key in ("prompt_tokens","completion_tokens"))
             result = validate(resp)
             succeeded = True
             settled = True
@@ -553,7 +556,7 @@ class UniversalAIClient:
             # the provider. Keep its reservation; do not invent a zero-cost result.
             if settled and reservation:
                 try:
-                    self.usage_store.finish(reservation,usage,succeeded=succeeded)
+                    self.usage_store.finish(reservation,usage,succeeded=succeeded,cost_known=cost_known)
                 except sqlite3.Error:
                     logger.warning("AI 用量结算保存失败，保留该尝试的预留额度")
 

@@ -85,6 +85,8 @@ class OpsV22:
         self._backup_lock = asyncio.Lock()
         self._backup_last = float("-inf")
         self._runtime: asyncio.Task | None = None
+        self._cost_task: asyncio.Task | None = None
+        self._extra_prompts = {}
 
     def db_path(self) -> Path | None:
         for _, name, filename in self.engine.storage.conn.execute("PRAGMA database_list"):
@@ -107,10 +109,37 @@ class OpsV22:
         )) and await module_allowed(self.engine, bot, chat_id, uid, "config", member=member, require_restrict=True)
 
     def start_runtime(self, app: Any) -> None:
+        if self._cost_task is None:
+            self._cost_task = asyncio.create_task(self._cost_worker(app), name="adkiller-cost-alerts")
         if container_expected() and self._runtime is None:
             self._runtime = asyncio.create_task(self._heartbeat_worker(app), name="adkiller-health")
 
+    async def _cost_tick(self,bot):
+        from .group_migration import group_held
+        cost=self.engine.ai_usage.cost
+        for cid,period in list(cost.over_limits()):
+            if not self.engine.is_group_allowed(cid) or not self.engine.storage.has_group(cid) or group_held(self.engine,cid):
+                continue
+            if self.alerts.record(cid,"ai_cost",resource=int(period.replace("-","")),reason="threshold") and cost.claim_notice(cid,period):
+                await self.alerts.deliver(bot,cid,"ai_cost",reason="threshold")
+
+    async def _cost_worker(self,app):
+        while True:
+            try:
+                if app.running:
+                    await self._cost_tick(app.bot)
+            except Exception:
+                logger.warning("AI 费用预警巡检失败，稍后继续")
+            await asyncio.sleep(30)
+
     async def stop_runtime(self) -> None:
+        if self._cost_task is not None:
+            self._cost_task.cancel()
+            try:
+                await self._cost_task
+            except asyncio.CancelledError:
+                pass
+            self._cost_task=None
         if self._runtime is None:
             return
         self._runtime.cancel()
@@ -197,6 +226,7 @@ class OpsV22:
             [_button("📋 审核配置模板", "templates", chat_id)],
             [_button("🩺 Docker / Telegram 自检", "health", chat_id)],
             [_button("🚨 功能异常告警中心", "alerts", chat_id, "cactive", 0)],
+            [_button("💰 AI 费用估算与预警", "cost", chat_id, "day")],
             [_button("🧪 功能试点与本群暂停", "pilot", chat_id)],
         ]
         if self.engine.is_owner(actor_id):
@@ -358,6 +388,35 @@ class OpsV22:
             self.alerts.recover(0,"backup",resource=resource)
             return self._backup_menu(chat_id, f"✅ 校验通过：{name}（{groups} 个群配置）。")
 
+    def _cost_model(self,route):
+        client=self.engine.llm if route=="primary" else self.engine.llm.backup
+        return getattr(client,"model","") if client else ""
+
+    def _cost_view(self,cid,period="day",notice=""):
+        from .ai_cost import CURRENCIES, fmt
+        from .ai_usage import utc_day
+        cost=self.engine.ai_usage.cost
+        day=utc_day()
+        text=cost.report(cid,day if period=="day" else day[:7])
+        if notice:
+            text=notice+"\n"+text
+        rows=[[_button("今日","cost",cid,"day"),_button("本月","cost",cid,"month")]]
+        for route,label in (("primary","主"),("backup","备")):
+            model=self._cost_model(route)
+            rate=cost.rate(cid,route,model) if model else None
+            safe="".join(c for c in model if c.isprintable())[:70]
+            text+=f"\n{label}模型 {safe or '未配置'} 当前单价（每百万 Token）："+(f"输入 {fmt(rate[0])} / 输出 {fmt(rate[1])}" if rate is not None else "未设")
+            if model:
+                rows.append([_button(f"设置{label}模型输入/输出单价","costrate",cid,route)])
+        rows += [[_button(c,"costcur",cid,c) for c in sorted(CURRENCIES)],
+                 [_button("每日金额预警","costlimit",cid,"daily"),_button("每月金额预警","costlimit",cid,"monthly")],
+                 [_button("返回运维","home",cid)]]
+        return text,rows
+
+    async def _extra_prompt(self,query,cid,uid,kind,prompt,extra=None):
+        sent=await query.message.reply_text(prompt,reply_markup=ForceReply(selective=True))
+        self._bounded_store(self._extra_prompts,uid,(cid,sent.message_id,time.monotonic()+_TTL,kind,extra))
+
     async def callback(self, update: Any, context: Any) -> None:
         query = update.callback_query
         if not query or not query.from_user or not query.message:
@@ -422,23 +481,14 @@ class OpsV22:
                     filtr,offset="active",0
                 elif action=="alertnotify" and args[0]==scope and args[1] in {"on","off"}:
                     if scope=="c" and args[1]=="on":
-                        gs=self.engine.get_group_settings(cid)
-                        if not gs.log_chat_id or gs.log_chat_id<=0 or not self.engine.storage.moderation.enabled(cid,"dm_log"):
-                            notice="未开启：先在私聊日志设置启用并指定群管理员。"
+                        target=self.alerts.recipient(cid)
+                        if not target:
+                            notice="未开启：请先绑定独立运维接收人。"
+                        elif not await self.alerts.recipient_allowed(context.bot,cid,target) or not await self.permitted(context.bot,cid,uid) or self.alerts.recipient(cid)!=target:
+                            notice="未开启：接收人权限无法核实或配置已变化。"
                         else:
-                            try:
-                                member=await asyncio.wait_for(context.bot.get_chat_member(cid,gs.log_chat_id),timeout=5)
-                            except (TelegramError,TimeoutError):
-                                member=None
-                            if (member is None or not (member.status=="creator" or (member.status=="administrator"
-                                 and getattr(member,"can_restrict_members",False))) or not await self.permitted(context.bot,cid,uid)
-                                 or not await module_allowed(self.engine,context.bot,cid,gs.log_chat_id,"config",member=member,require_restrict=True)
-                                 or self.engine.get_group_settings(cid).log_chat_id!=gs.log_chat_id
-                                 or not self.engine.storage.moderation.enabled(cid,"dm_log")):
-                                notice="未开启：无法核实接收人当前管理权限或配置已变化。"
-                            else:
-                                self.alerts.set_notify(alert_cid,True)
-                                notice="✅ 已开启私信提醒。"
+                            self.alerts.set_notify(alert_cid,True)
+                            notice="✅ 已开启私信提醒。"
                     else:
                         self.alerts.set_notify(alert_cid,args[1]=="on")
                         notice="✅ 已保存私信提醒设置。"
@@ -450,6 +500,46 @@ class OpsV22:
                 notice="数据库写入失败，未确认保存。"
                 filtr,offset="active",0
             text,rows=center_view(self.alerts,cid,alert_cid,owner,filtr,offset,notice)
+        elif action in {"alertself","alertbind","alertclear"} and cid<0 and not args:
+            from .group_migration import group_held
+            if group_held(self.engine,cid):
+                return
+            if action=="alertbind":
+                await self._extra_prompt(query,cid,uid,"recipient","请回复目标管理员的正整数 Telegram ID（须已私聊机器人且有当前配置权限）。绑定不会自动开启运维私信。")
+                return
+            if action=="alertself" and not await self.alerts.recipient_allowed(context.bot,cid,uid):
+                notice="未绑定：未核实当前配置权限。"
+            elif not await self.permitted(context.bot,cid,uid):
+                return
+            else:
+                self.alerts.bind(cid,uid if action=="alertself" else 0)
+                notice="✅ 已绑定本人；私信提醒关闭，请按需开启。" if action=="alertself" else "✅ 已清除接收人；私信关闭。"
+            text,rows=center_view(self.alerts,cid,cid,self.engine.is_owner(uid),notice=notice)
+        elif action in {"cost","costcur","costrate","costlimit"} and cid<0 and len(args)==1:
+            from .group_migration import group_held
+            if group_held(self.engine,cid):
+                return
+            arg=args[0]
+            if action=="cost" and arg in {"day","month"}:
+                text,rows=self._cost_view(cid,arg)
+            elif action=="costcur":
+                try:
+                    self.engine.ai_usage.cost.set_currency(cid,arg)
+                    notice="✅ 已保存币种。"
+                except ValueError as exc:
+                    notice=str(exc)
+                text,rows=self._cost_view(cid,notice=notice)
+            elif action=="costrate" and arg in {"primary","backup"}:
+                model=self._cost_model(arg)
+                if not model:
+                    return
+                await self._extra_prompt(query,cid,uid,"rate","回复两个数：输入单价 输出单价（每百万 Token，最多6位小数，允许0）。单价仅影响新请求。",(arg,model))
+                return
+            elif action=="costlimit" and arg in {"daily","monthly"}:
+                await self._extra_prompt(query,cid,uid,"limit","回复金额（0=关闭；最多6位小数）。预警而非硬限额，不停止审核。",arg)
+                return
+            else:
+                return
         elif action == "templates":
             text, rows = self._template_menu(cid, uid)
         elif action == "save":
@@ -555,6 +645,41 @@ class OpsV22:
         msg, user = update.message, update.effective_user
         if not msg or not user or msg.chat.type != "private" or not isinstance(msg.text, str):
             return False
+        extra=self._extra_prompts.get(user.id)
+        reply=msg.reply_to_message
+        if extra and reply and reply.message_id==extra[1] and msg.chat.id==user.id:
+            self._extra_prompts.pop(user.id,None)
+            cid,_,ends,kind,param=extra
+            from .group_migration import group_held
+            if time.monotonic()>=ends or group_held(self.engine,cid) or not await self.permitted(context.bot,cid,user.id):
+                await msg.reply_text("设置请求已经失效。")
+                return True
+            from .ai_cost import amount,MAX_BUDGET
+            try:
+                if kind=="recipient":
+                    raw=msg.text.strip()
+                    if not re.fullmatch(r"[1-9][0-9]{0,18}",raw):
+                        raise ValueError("请输入有效数字 ID")
+                    target=int(raw)
+                    if target>=2**63 or not await self.alerts.recipient_allowed(context.bot,cid,target) or not await self.permitted(context.bot,cid,user.id):
+                        raise ValueError("无法核实接收人的当前管理权限")
+                    self.alerts.bind(cid,target)
+                elif kind=="rate":
+                    route,model=param
+                    if model!=self._cost_model(route):
+                        raise ValueError("模型已变更，请重新设置")
+                    ir,orr=map(amount,msg.text.split())
+                    self.engine.ai_usage.cost.set_rate(cid,route,model,ir,orr)
+                elif kind=="limit":
+                    self.engine.ai_usage.cost.set_limit(cid,param,amount(msg.text.strip(),MAX_BUDGET))
+                notice="✅ 已保存设置。"+("已关闭运维私信，请按需开启。" if kind=="recipient" else "")
+            except ValueError as exc:
+                notice="未保存：输入不合规或条件变化。"+str(exc)[:120]
+            except sqlite3.Error:
+                notice="未确认保存：数据库异常。"
+            text,rows=(center_view(self.alerts,cid,cid,self.engine.is_owner(user.id),notice=notice) if kind=="recipient" else self._cost_view(cid,notice=notice))
+            await msg.reply_text(text,reply_markup=InlineKeyboardMarkup(rows))
+            return True
         record = self._prompts.get(user.id)
         reply = msg.reply_to_message
         if not record or not reply or reply.message_id != record[1]:

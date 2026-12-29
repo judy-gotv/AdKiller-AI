@@ -15,6 +15,7 @@ from .group_migration import group_held
 logger = logging.getLogger(__name__)
 CATEGORIES = {
     "ai": ("AI 审核异常", "高"),
+    "ai_cost": ("AI 费用估算达到预警额度", "中"),
     "ai_probe": ("主模型启动自检失败", "高"),
     "ai_conflict": ("AI 裁决矛盾", "高"),
     "ai_failover": ("主模型切换备用", "中"),
@@ -32,6 +33,7 @@ CATEGORIES = {
 }
 DETAILS = {
     "failed": "明确失败或检查未通过",
+    "threshold": "估算金额达到设置的预警额度（非账单）",
     "unknown": "结果未知，需人工核实；未自动重放",
     "retry": "本次尝试失败，沿用原任务重试策略",
     "permission": "权限或文件访问失败",
@@ -72,6 +74,41 @@ class OperationalAlerts:
             CREATE INDEX IF NOT EXISTS ops_incident_scope
                 ON ops_incidents(chat_id,last_at,id);
         """)
+        # Pin the previously explicit recipient once, only if legacy alert
+        # notifications were already enabled. Never dynamically follow log routes.
+        if "recipient" not in {row[1] for row in self.conn.execute("PRAGMA table_info(ops_incident_settings)")}:
+            with self.conn:
+                self.conn.execute("ALTER TABLE ops_incident_settings ADD COLUMN recipient INTEGER NOT NULL DEFAULT 0")
+                self.conn.execute("""UPDATE ops_incident_settings SET recipient=COALESCE(
+                    (SELECT log_chat_id FROM group_settings WHERE chat_id=ops_incident_settings.chat_id AND log_chat_id>0),0)
+                    WHERE chat_id<0 AND notify=1 AND COALESCE(
+                        (SELECT enabled FROM moderation_options WHERE chat_id=ops_incident_settings.chat_id AND option='dm_log'),1)=1""")
+
+    def recipient(self,cid):
+        row=self.conn.execute("SELECT recipient FROM ops_incident_settings WHERE chat_id=?",(cid,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def bind(self,cid,uid):
+        if not cid<0 or not 0<=uid<2**63:
+            raise ValueError("invalid recipient")
+        with self.conn:
+            self.conn.execute("""INSERT INTO ops_incident_settings(chat_id,recipient) VALUES(?,?)
+                ON CONFLICT(chat_id) DO UPDATE SET recipient=excluded.recipient,notify=0""",(cid,uid))
+
+    async def recipient_allowed(self,bot,cid,uid):
+        if uid<=0 or not self._scope(cid):
+            return False
+        try:
+            member=await asyncio.wait_for(bot.get_chat_member(cid,uid),timeout=5)
+            actor=getattr(member,"user",None)
+            if not actor or actor.id!=uid or getattr(actor,"is_bot",False):
+                return False
+            if not (member.status=="creator" or (member.status=="administrator" and getattr(member,"can_restrict_members",False))):
+                return False
+            from .module_roles import module_allowed
+            return await module_allowed(self.engine,bot,cid,uid,"config",member=member,require_restrict=True)
+        except (TelegramError,TimeoutError):
+            return False
 
     def _scope(self, cid):
         return cid == 0 or (cid < 0 and self.engine.is_group_allowed(cid)
@@ -151,34 +188,30 @@ class OperationalAlerts:
     async def report(self, bot, cid, category, *, resource=0, reason="failed"):
         if not self.record(cid,category,resource=resource,reason=reason):
             return
+        await self.deliver(bot,cid,category,reason=reason)
+
+    async def deliver(self,bot,cid,category,*,reason="failed"):
         try:
-            if not self.notify_enabled(cid):
+            if not self._scope(cid) or not self.notify_enabled(cid):
                 return
             # Use only private destinations; group scope requires a current
-            # configured recipient and the existing DM log switch.
+            # configured independent recipient.
             if cid == 0:
                 owners = self.engine.get_owner_ids()
                 uid = min(owners) if owners else 0
                 if uid<=0:
                     return
             else:
-                if not self.engine.storage.moderation.enabled(cid,"dm_log"):
-                    return
-                uid=self.engine.get_group_settings(cid).log_chat_id or 0
+                uid=self.recipient(cid)
                 if uid<=0:
                     return
             # Reserve before network I/O, bounded across categories/restarts.
             if not self._reserve_notice(cid,int(time.time())):
                 return
             if cid != 0:
-                member=await asyncio.wait_for(bot.get_chat_member(cid,uid),timeout=5)
-                if not (member.status=="creator" or (member.status=="administrator"
-                         and getattr(member,"can_restrict_members",False))):
+                if not await self.recipient_allowed(bot,cid,uid):
                     return
-                from .module_roles import module_allowed
-                if not await module_allowed(self.engine,bot,cid,uid,"config",member=member,require_restrict=True):
-                    return
-                if not self._scope(cid) or self.engine.get_group_settings(cid).log_chat_id!=uid or not self.engine.storage.moderation.enabled(cid,"dm_log"):
+                if not self._scope(cid) or self.recipient(cid)!=uid:
                     return
             elif not self.engine.is_owner(uid):
                 return
@@ -270,12 +303,16 @@ def center_view(center, entry, cid, owner, filtr="active", offset=0, notice=""):
         rows.append(nav)
     for filters in (("active","ack","resolved","all"),("ai","ai_probe","db","backup"),
                     ("heartbeat","worker","announcement","announcement_pin"),
-                    ("ai_conflict","ai_failover"),
+                    ("ai_conflict","ai_failover","ai_cost"),
                     ("event_notice","raffle_card","raffle_result","raffle_notice"),("announcement_unpin",)):
         rows.append([_button(FILTERS[f],"alerts",entry,prefix+f,0) for f in filters])
     rows.append([_button("私信提醒："+("开" if notify else "关"),"alertnotify",entry,prefix,"off" if notify else "on")])
+    if cid!=0:
+        recipient=center.recipient(cid)
+        lines.append(f"独立运维接收人：{recipient or '未绑定'}（不会跟随查杀日志或申诉）")
+        rows.append([_button("绑定本人","alertself",entry),_button("指定 ID","alertbind",entry),_button("清除","alertclear",entry)])
     lines.append("\n私信默认关；每范围 5 分钟最多尝试一次，不自动重发。"
-                 + ("全局推给主人。" if cid==0 else "本群使用已配置的私聊日志接收人且须开启私聊日志、实时具备群管权限。"))
+                 + ("全局推给主人。" if cid==0 else "本群独立设置接收人，接收人需已私聊机器人并实时具备配置权限；绑定后须单独开启。"))
     if owner and entry!=0:
         rows.append([_button("查看本群异常" if cid==0 else "查看全局异常（主人）","alerts",entry,"cactive" if cid==0 else "gactive",0)])
     rows.append([_button("返回运维","home",entry)] if entry else [InlineKeyboardButton("返回主人主菜单",callback_data="aiconf:back")])

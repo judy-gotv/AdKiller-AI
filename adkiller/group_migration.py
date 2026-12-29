@@ -40,7 +40,7 @@ MOVE_CHAT = {
     "v22_raffle_publication", "v22_raffle_notices", "ops_templates", "ops_group_rollouts",
     "ai_budget_limits", "ai_attempt_daily", "ai_provider_attempt_daily",
     "review_lifecycle_metrics", "tg_rate_metrics", "media_evidence_totals",
-    "ops_incidents", "ops_incident_settings", "module_role_settings", "module_role_members",
+    "ops_incidents", "ops_incident_settings", "ai_cost_settings", "ai_cost_rates", "ai_cost_daily", "ai_cost_notices", "module_role_settings", "module_role_members",
 }
 MOVE_CHAT_ALT = {"mv22_settings", "mv22_samples", "mv22_sample_runs"}
 # Source-bound evidence, old moderation cards/penalty tokens and historical
@@ -432,7 +432,7 @@ class GroupMigrations:
                 raise MigrationBlocked("迁移数据已变化或发现冲突，请重新预览")
             # Snapshot only the rows whose mutable delivery coordinates will be
             # retired/changed, not entire shop inventory or keys.
-            for table in ("group_settings", "appeal_routes", "community_raffles",
+            for table in ("group_settings", "appeal_routes", "ops_incident_settings", "community_raffles",
                           "ce_announcements", "v22_raffle_publication", "v22_raffle_notices",
                           "shop_jobs", "shop_stock_alerts", "review_lifecycle_metrics", *sorted(RETIRE_CHAT)):
                 if table in tables:
@@ -486,6 +486,8 @@ class GroupMigrations:
             if "appeal_routes" in tables:
                 self.conn.execute("""UPDATE appeal_routes SET primary_id=NULL,backup_id=NULL,reminder_minutes=0,
                     reminder_since=0,last_reminder_at=0 WHERE chat_id=?""", (old,))
+            if "recipient" in tables.get("ops_incident_settings",set()):
+                self.conn.execute("UPDATE ops_incident_settings SET recipient=0,notify=0,last_attempt=0 WHERE chat_id=?",(old,))
             # Lifetime lifecycle counters transfer, but old message revision
             # eviction floor must never classify a new group's messages.
             cols = tables.get("review_lifecycle_metrics",set())

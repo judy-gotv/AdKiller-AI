@@ -8,6 +8,7 @@ invoice or hard billing cap.
 """
 from datetime import datetime, timezone
 import time
+from .ai_cost import CostStore
 
 
 class AIBudgetExceeded(RuntimeError):
@@ -38,6 +39,7 @@ def estimate_tokens(messages):
 class AIUsageStore:
     def __init__(self, conn):
         self.conn = conn
+        self.cost = CostStore(conn)
         with conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS ai_budget_limits (
                 chat_id INTEGER PRIMARY KEY, max_requests INTEGER NOT NULL DEFAULT 0,
@@ -95,7 +97,7 @@ class AIUsageStore:
             FROM ai_attempt_daily WHERE day=? AND chat_id=?""", (day or utc_day(),chat_id)).fetchone()
         return tuple(row) if row else (0, 0, 0, 0)
 
-    def reserve(self, chat_id, messages, *, route="primary", purpose="review", retry=False):
+    def reserve(self, chat_id, messages, *, route="primary", purpose="review", retry=False, model=None):
         if route not in {"primary", "backup"} or purpose not in {"review", "probe", "recovery"}:
             raise ValueError("invalid AI attempt attribution")
         day = utc_day()
@@ -127,21 +129,24 @@ class AIUsageStore:
                     image_attempts=image_attempts+excluded.image_attempts,
                     charged_tokens=charged_tokens+excluded.charged_tokens,unknown_usage=unknown_usage+1""",
                 (day, 0 if chat_id is None else chat_id, route, purpose, int(retry), image, estimate))
-        return day, chat_id, estimate, route, purpose, image
+            cost_snapshot = self.cost.reserve(chat_id,day,route,model)
+        return day, chat_id, estimate, route, purpose, image, cost_snapshot
 
-    def finish(self, reservation, usage=None, *, succeeded):
+    def finish(self, reservation, usage=None, *, succeeded, cost_known=True):
         """Settle one completed request; missing usage retains estimate, even on failures.
 
         A reserved request interrupted by restart/cancellation has no settlement and stays
         unconfirmed. No receipt falsely turns an unknown bill into zero tokens.
         """
-        day, chat_id, estimate, route, purpose, image = reservation
+        day, chat_id, estimate, route, purpose, image, cost_snapshot = reservation
         prompt, completion, cached = (tuple(max(0, int(x)) for x in usage) if usage else (0, 0, 0))
         actual = prompt + completion
         # Legacy aggregate deliberately uses the same positive-usage test.
         known = int(actual > 0)
         delta = actual - estimate if known else 0
         with self.conn:
+            if known and cost_known:
+                self.cost.finish(cost_snapshot,prompt,completion)
             if chat_id is not None and known:
                 self.conn.execute("""UPDATE ai_attempt_daily
                     SET charged_tokens=charged_tokens+?,actual_tokens=actual_tokens+?,
