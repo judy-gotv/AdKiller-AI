@@ -177,6 +177,9 @@ class MahjongTests(unittest.TestCase):
                 m.apply(s,1,{"type":"hu"})
                 self.assertEqual(s["result"]["scores"],[-4,4,0,0])
             else:
+                self.assertFalse(any(a["action"]["type"] == "hu" for a in m.view(s,1)["actions"]))
+                if s["phase"] == "claims":
+                    m.apply(s,1,{"type":"pass"})
                 self.assertEqual(s["phase"],"discard")
                 self.assertEqual(s["turn"],1)
                 # Draw a controlled self-win; discard restriction is not a self-draw restriction.
@@ -187,6 +190,19 @@ class MahjongTests(unittest.TestCase):
         s["players"][0]["hand"] = tiles([0,1,2,3,4,5,9,9,9,10,10,10,11,11])
         m.apply(s,0,{"type":"hu"})
         self.assertEqual(s["result"]["scores"],[9,-3,-3,-3])
+
+    def test_no_rob_hu_when_discard_hu_disabled(self):
+        s = m.new_game("guangdong", {"discard_hu": False})
+        s["players"][0]["melds"] = [{"type":"pong","tiles":[44,45,46],"source":3}]
+        s["players"][0]["hand"] = [47]
+        s["players"][1]["hand"] = tiles([0,1,2,3,4,5,9,9,9,10,10,10,11])
+        s["players"][2]["hand"] = []
+        s["players"][3]["hand"] = []
+        before = len(s["wall"])
+        m.apply(s,0,{"type":"added_kong","meld":0})
+        self.assertEqual(s["phase"],"discard")
+        self.assertEqual(s["players"][0]["melds"][0]["type"],"kong")
+        self.assertEqual(len(s["wall"]),before-1)
 
     def test_auto_full_games_wall_and_invariants(self):
         for variant in m.KINDS:
