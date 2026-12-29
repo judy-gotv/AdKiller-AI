@@ -98,8 +98,11 @@ def _active_after(state, seat):
 def _finish(state, reason):
     state["finished"], state["turn"], state["phase"] = True, None, "finished"
     state["pending"] = None
-    state["result"] = {"reason": reason, "winners": list(state["winners"]),
-                       "scores": [p["score"] for p in state["players"]]}
+    winners = list(state["winners"])
+    names = "、".join(f"{i+1}号座位" for i in winners) if winners else "无人胡牌"
+    scores = [p["score"] for p in state["players"]]
+    state["result"] = {"reason": reason, "summary": f"{reason}｜胡牌：{names}｜荣誉分：{scores}",
+                       "winners": winners, "scores": scores}
 
 
 def _draw(state, seat, *, supplement=False):
