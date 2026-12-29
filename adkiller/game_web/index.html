@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <title>AdKiller AI · 棋牌大厅</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">♣</span><div><p class="eyebrow">ADKILLER AI · CLUB</p><h1>棋牌大厅</h1></div></div>
+    <div class="connection" id="connection" role="status"><span class="dot"></span><span id="connection-text">正在连接</span></div>
+  </header>
+  <main>
+    <div class="banner" id="notice" role="alert" hidden></div>
+    <section id="gate" class="gate panel" hidden>
+      <div class="gate-symbol">♠</div><h2>从 Telegram 进入棋牌大厅</h2>
+      <p>请在群内使用机器人的棋牌入口打开牌桌。系统需要验证 Telegram 身份和本群参与权限。</p>
+      <p class="subtext">免费娱乐 · 不下注 · 不兑换现金</p>
+    </section>
+    <section id="lobby" hidden>
+      <div class="section-head"><div><p class="eyebrow">PLAY TOGETHER</p><h2>选择游戏</h2><p id="group-info" class="subtext"></p></div>
+        <button type="button" id="show-history" class="secondary">我的战绩</button></div>
+      <div id="reconnect" class="panel" hidden></div>
+      <div class="game-grid" id="games"></div>
+      <section class="panel rooms-panel">
+        <div class="section-head"><div><p class="eyebrow">OPEN TABLES</p><h2>等待中的牌桌</h2></div><button id="refresh-lobby" class="small secondary" type="button">刷新</button></div>
+        <form id="join-form" class="join-form"><label class="sr-only" for="room-code">房间号</label><input id="room-code" maxlength="128" autocomplete="off" placeholder="请输入房间号" required><button class="secondary" type="submit">加入房间</button></form>
+        <div id="room-list" class="room-list"></div>
+      </section>
+      <p class="disclaimer">仅供免费棋牌娱乐。战绩记录不具有现金价值。</p>
+    </section>
+    <section id="history" class="panel" hidden>
+      <div class="section-head"><h2>我的战绩</h2><button id="history-back" class="secondary" type="button">返回大厅</button></div>
+      <div id="history-list"></div>
+      <hr class="divider">
+      <div class="section-head"><div><h2>群内排行榜</h2><p class="subtext">自愿显示昵称和对局统计；默认不公开。</p></div><button id="visibility" class="secondary small" type="button">公开我的战绩</button></div>
+      <div id="leaderboard"></div>
+    </section>
+    <section id="room" hidden>
+      <div class="room-header"><div><p class="eyebrow" id="room-title">TABLE</p><h2 id="room-name">牌桌</h2></div>
+        <div class="room-controls"><button id="copy-room" type="button" class="secondary small">邀请好友</button><button id="leave-room" type="button" class="secondary small">离开</button></div></div>
+      <div class="room-strip"><span id="room-id"></span><span id="room-phase"></span><span id="clock" aria-live="off"></span></div>
+      <div id="waiting" class="panel waiting" hidden><h2>等待玩家入座</h2><p>分享房间号，邀请群成员加入。</p><div id="waiting-players" class="waiting-players"></div><button id="start-room" type="button" class="primary" hidden>开始游戏</button></div>
+      <div id="playing" hidden>
+        <div id="table" class="table" aria-label="公共牌桌">
+          <div id="opponents"></div>
+          <div class="table-center"><p class="table-brand">ADKILLER CLUB</p><p id="game-status" class="game-status" aria-live="polite"></p><div id="table-cards" class="table-cards"></div><div id="self-score" class="self-score"></div></div>
+        </div>
+        <div id="result" class="panel result" hidden><div class="eyebrow">ROUND COMPLETE</div><h2>本局结果</h2><div id="result-details"></div></div>
+        <section class="hand-panel" aria-label="我的手牌">
+          <div class="hand-heading"><div><p class="eyebrow">YOUR HAND</p><h3>我的手牌 <span id="hand-count"></span></h3></div><button id="clear-selection" class="secondary small" type="button">取消选牌</button></div>
+          <div class="hand" id="hand"></div>
+          <div id="selection-status" class="selection-status" aria-live="polite"></div>
+          <div id="actions" class="action-bar"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <footer>AI-智能广告杀手 · 棋牌俱乐部</footer>
+</body>
+</html>
