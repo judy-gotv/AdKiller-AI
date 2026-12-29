@@ -109,7 +109,7 @@ class OpsV22:
         )) and await module_allowed(self.engine, bot, chat_id, uid, "config", member=member, require_restrict=True)
 
     def start_runtime(self, app: Any) -> None:
-        if self._cost_task is None:
+        if self._cost_task is None and getattr(getattr(self.engine,"ai_usage",None),"cost",None) is not None:
             self._cost_task = asyncio.create_task(self._cost_worker(app), name="adkiller-cost-alerts")
         if container_expected() and self._runtime is None:
             self._runtime = asyncio.create_task(self._heartbeat_worker(app), name="adkiller-health")
@@ -511,6 +511,8 @@ class OpsV22:
                 notice="未绑定：未核实当前配置权限。"
             elif not await self.permitted(context.bot,cid,uid):
                 return
+            elif group_held(self.engine,cid):
+                return
             else:
                 self.alerts.bind(cid,uid if action=="alertself" else 0)
                 notice="✅ 已绑定本人；私信提醒关闭，请按需开启。" if action=="alertself" else "✅ 已清除接收人；私信关闭。"
@@ -663,6 +665,8 @@ class OpsV22:
                     target=int(raw)
                     if target>=2**63 or not await self.alerts.recipient_allowed(context.bot,cid,target) or not await self.permitted(context.bot,cid,user.id):
                         raise ValueError("无法核实接收人的当前管理权限")
+                    if group_held(self.engine,cid):
+                        raise ValueError("群迁移暂停配置")
                     self.alerts.bind(cid,target)
                 elif kind=="rate":
                     route,model=param

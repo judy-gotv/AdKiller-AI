@@ -302,3 +302,26 @@ class AlertTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.handle_message(NS(message=msg,edited_message=None),NS(bot=self.bot))
         from adkiller.ai_usage import utc_day
         self.assertEqual(cost.total(CHAT,utc_day()),23)
+
+    async def test_typed_fields_via_private_entrypoint(self):
+        ops=self.engine.ops_v22
+        async def prompt(data):
+            q=NS(data=data,from_user=NS(id=ADMIN),message=NS(chat=NS(id=ADMIN,type="private"),
+                reply_text=AsyncMock(return_value=NS(message_id=999))),answer=AsyncMock(),edit_message_text=AsyncMock())
+            await ops.callback(NS(callback_query=q),self.ctx)
+            q.message.reply_text.assert_awaited_once()
+        async def reply(val):
+            msg=NS(chat=NS(id=ADMIN,type="private"),text=val,reply_to_message=NS(message_id=999),reply_text=AsyncMock())
+            self.assertTrue(await ops.receive(NS(message=msg,effective_user=NS(id=ADMIN)),self.ctx))
+            return msg.reply_text.call_args.args[0]
+        await prompt(f"ox:costrate:{CHAT}:primary")
+        self.assertIn("已保存",await reply("2 3"))
+        self.assertEqual(self.engine.ai_usage.cost.rate(CHAT,"primary","test-model"),(2000000,3000000))
+        await prompt(f"ox:costlimit:{CHAT}:monthly")
+        self.assertIn("已保存",await reply("15.5"))
+        self.assertEqual(self.engine.ai_usage.cost.settings(CHAT)[2],15500000)
+        self.bot.get_chat_member.return_value=NS(status="administrator",can_restrict_members=True,user=NS(id=ADMIN,is_bot=False))
+        await prompt(f"ox:alertbind:{CHAT}")
+        self.assertIn("已保存",await reply(str(ADMIN)))
+        self.assertEqual(self.alerts.recipient(CHAT),ADMIN)
+        self.assertFalse(self.alerts.notify_enabled(CHAT))
