@@ -31,7 +31,7 @@ PAGE_SIZE = 6
 # rewrite. The target may not contain ANY existing scoped data, even if its
 # configuration row was removed.
 MOVE_CHAT = {
-    "trusted_users", "moderation_options", "appeal_routes", "game_settings", "game_rank_visibility",
+    "trusted_users", "moderation_options", "appeal_routes", "game_settings", "game_gd_rules", "game_rank_visibility",
     "action_logs", "wb_false_positives", "daily_metrics", "captcha_recovery_metrics",
     "community_flags", "community_products", "community_raffles",
     "ce_settings", "ce_resources", "ce_onboarding", "ce_events", "ce_announcements", "ce_badges",

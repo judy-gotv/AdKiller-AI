@@ -2068,6 +2068,13 @@ class GuardEngine:
         cm = update.chat_member
         if not cm or not cm.chat or cm.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
             return
+        if games := getattr(self,"games",None):
+            games.invalidate_member(cm.chat.id,cm.new_chat_member.user.id)
+            if cm.new_chat_member.status in {"left","kicked"}:
+                try:
+                    games.store.set_visible(cm.chat.id,cm.new_chat_member.user.id,False)
+                except Exception:
+                    logger.warning("棋牌排行榜退出清理失败，不影响群管理")
         if not self.is_group_allowed(cm.chat.id):
             return
         if (

@@ -234,6 +234,20 @@
     if (glyph && !mahjong) {
       const rank = label.replace(/[♠♥♦♣]/gu,"").trim() || label;
       node.append(el("span","card-label",rank),el("span","card-symbol",glyph));
+    } else if (mahjong) {
+      const match = /^([一二三四五六七八九])([万筒条])$/u.exec(label);
+      if (match) {
+        const count="一二三四五六七八九".indexOf(match[1])+1;
+        if (match[2]==="万") {
+          node.append(el("span","tile-rank",match[1]),el("span","tile-wan","萬"));
+        } else {
+          node.append(el("span","tile-corner",match[1]+match[2]));
+          const pips=el("span","tile-pips "+(match[2]==="筒"?"circles":"bamboo")+" pips-"+count);
+          pips.setAttribute("aria-hidden","true");
+          for(let i=0;i<count;i++)pips.append(el("i"));
+          node.append(pips);
+        }
+      } else node.append(el("span","tile-honor "+(label==="白"?"tile-white":""),label));
     } else node.append(el("span","card-label",label));
     if (selectable) {
       const id = str(card.id);
@@ -352,7 +366,11 @@
       return str(v);
     };
     if(typeof result==="object"&&!Array.isArray(result)) {
-      for(const [k,v] of Object.entries(result)) container.append(el("div","result-row",(labels[k]||k)+"："+renderValue(v)));
+      for(const [k,v] of Object.entries(result)) {
+        const label=k==="summary"?"结算":(labels[k]||k);
+        const value=k==="winners"&&Array.isArray(v)?(v.length?v.map(x=>Number(x)+1+"号座位").join("、"):"无") : renderValue(v);
+        container.append(el("div","result-row",label+"："+value));
+      }
     } else container.append(el("div","result-row",renderValue(result)));
   }
   function renderHistory(data) {

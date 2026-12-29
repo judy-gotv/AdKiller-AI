@@ -10,10 +10,9 @@ from telegram.error import TelegramError
 
 from .games_store import KINDS, TURN_SECONDS
 from .group_migration import group_held
-from .games_web import member_ok
 from .module_roles import module_allowed
 
-PATTERN=r"^games:(?:home|toggle|mode|seconds|rooms|cancel|confirm):-[1-9][0-9]{0,18}(?::[a-z0-9]{1,24})?$"
+PATTERN=r"^games:(?:home|toggle|mode|seconds|gd|gdrule|rooms|cancel|confirm):-[1-9][0-9]{0,18}(?::[a-z0-9_]{1,24})?$"
 START=re.compile(r"games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24}))?$")
 
 
@@ -40,6 +39,7 @@ def panel_view(engine,cid,notice=""):
     rows=[[btn("关闭大厅" if on else "开启大厅","toggle",cid)]]
     rows.extend([[btn(("✅ " if k in modes else "⏸ ")+v[0],"mode",cid,k)] for k,v in KINDS.items()])
     rows.extend([[btn(("✅ " if v==seconds else "")+f"{v}秒","seconds",cid,str(v)) for v in TURN_SECONDS],
+                 [btn("广东麻将胡牌及荣誉分规则","gd",cid)],
                  [btn("房间管理","rooms",cid)],
                  [InlineKeyboardButton("返回管理面板",callback_data=f"cfg:open:{cid}")]])
     return "\n".join(lines),InlineKeyboardMarkup(rows)
@@ -60,6 +60,22 @@ def rooms_view(service,cid,notice=""):
     return "\n".join(lines),InlineKeyboardMarkup(rows)
 
 
+GD_LABELS={"seven_pairs":"七对胡牌","orphans":"十三幺胡牌","discard_hu":"放铳胡（含抢补杠）",
+           "self_draw_points":"自摸每人分","discard_points":"放铳分"}
+
+def gd_view(service,cid,notice=""):
+    rules=service.store.gd_rules(cid)
+    text="🀄 广东麻将规则 · 下次开局生效\n每项为独立免费荣誉分，仅记录战绩。关闭放铳胡时只允许自摸。"
+    rows=[]
+    for key,label in GD_LABELS.items():
+        val=rules[key]
+        display=("开" if val else "关") if type(val) is bool else str(val)
+        rows.append([btn(f"{label}：{display}","gdrule",cid,key)])
+    if notice:text+="\n"+notice
+    rows.append([btn("返回","home",cid)])
+    return text,InlineKeyboardMarkup(rows)
+
+
 async def handle_games_panel(update,context):
     engine=context.application.bot_data["engine"]
     q=update.callback_query
@@ -74,8 +90,11 @@ async def handle_games_panel(update,context):
             or not engine.games.allowed_group(cid)):
         await q.answer("请在原群管理棋牌大厅",show_alert=True)
         return
-    if (not await engine.check_admin_perm(context.bot,cid,uid,require_restrict=True,fresh=True)
-            or not await module_allowed(engine,context.bot,cid,uid,"community",require_restrict=True)
+    from .module_roles import live_member
+    member=await live_member(context.bot,cid,uid)
+    if (not member or member.status not in {"creator","administrator"}
+            or not (member.status=="creator" or getattr(member,"can_restrict_members",False))
+            or not await module_allowed(engine,context.bot,cid,uid,"community",member=member,require_restrict=True)
             or not engine.games.allowed_group(cid)):
         await q.answer("需要本群管理员及群运营权限",show_alert=True)
         return
@@ -95,6 +114,13 @@ async def handle_games_panel(update,context):
             await q.answer("无效时限",show_alert=True);return
         store.configure(cid,seconds=int(suffix))
         notice=f"✅ 后续回合倒计时设为{suffix}秒"
+    if op=="gdrule":
+        if suffix not in GD_LABELS:
+            await q.answer("无效广东麻将规则",show_alert=True);return
+        rules=store.gd_rules(cid); val=rules[suffix]
+        rules[suffix]=not val if type(val) is bool else val%4+1
+        store.set_gd_rules(cid,rules)
+        notice=f"✅ {GD_LABELS[suffix]} 已保存，下次开局生效"
     if op in {"cancel","confirm"}:
         room=store.room(cid,suffix)
         if not room or room["phase"] not in {"waiting","playing"}:
@@ -108,7 +134,7 @@ async def handle_games_panel(update,context):
             return
         store.cancel(room,time.time(),"管理员结束对局，未计战绩")
         notice="✅ 已结束房间。"
-    text,kb=(rooms_view(engine.games,cid,notice) if op in {"rooms","confirm"} else panel_view(engine,cid,notice))
+    text,kb=(rooms_view(engine.games,cid,notice) if op in {"rooms","confirm"} else gd_view(engine.games,cid,notice) if op in {"gd","gdrule"} else panel_view(engine,cid,notice))
     await q.answer(notice[:120] or "已打开")
     try:
         await q.edit_message_text(text,reply_markup=kb)
@@ -161,8 +187,10 @@ async def cmd_games(update,context):
         return
     if msg.chat.type not in (ChatType.GROUP,ChatType.SUPERGROUP) or getattr(msg,"sender_chat",None):
         return
+    if getattr(context,"args",None):return  # extra text is not a trusted game command
     cid=msg.chat.id
     if not engine.games.allowed_group(cid):return
+    if not engine.games.permit_entry(cid,user.id):return
     engine.mark_command_handled(cid,msg.message_id)
     if not engine.games.active(cid):
         await msg.reply_text("本群棋牌大厅未开放。管理员可通过 /config 设置。")

@@ -58,6 +58,22 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Run tests
         run: python -m unittest discover -s tests
+      - name: Set up Node for the visual multiplayer test
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Verify the browser and actual local multiplayer service
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/adkiller-browser" --no-audit --no-fund playwright@1.62.1 @sparticuz/chromium@158.0.1
+          export NODE_PATH="$RUNNER_TEMP/adkiller-browser/node_modules"
+          export CHROMIUM="$(node -e 'require("@sparticuz/chromium").default.executablePath().then(console.log)')"
+          export PYTHON="$(command -v python)"
+          test -x "$CHROMIUM"
+          node tests/browser_game_web.cjs
+          node tests/browser_game_web_api.cjs
+          echo 'Real browser + local HTTP multiplayer smoke: passed (synthetic Telegram IDs).' >> "$GITHUB_STEP_SUMMARY"
       - name: Check release tag matches the bot version
         id: source
         if: steps.ref.outputs.tag != ''
@@ -94,6 +110,7 @@ jobs:
         id: fixtures
         run: |
           test -s tests/container_media_smoke.py
+          test -s tests/container_games_smoke.py
           test -s tests/fixtures/moderation-zh.jpg
           test -s tests/fixtures/moderation-qr.jpg
           test -s tests/fixtures/moderation-text.pdf
@@ -109,7 +126,7 @@ jobs:
           docker buildx build --platform "linux/$ARCH" --load --tag "adkiller-smoke:$ARCH" .
           docker run --rm --network none --platform "linux/$ARCH" \
             -v "$PWD/tests:/smoke:ro" --entrypoint python "adkiller-smoke:$ARCH" \
-            -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
+            -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__"); runpy.run_path("/smoke/container_games_smoke.py", run_name="__main__")'
       - name: Summarize native candidate verification
         if: always()
         env:
@@ -117,7 +134,7 @@ jobs:
           FIXTURES: ${{ steps.fixtures.outcome }}
           SMOKE: ${{ steps.candidate_smoke.outcome }}
         run: |
-          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR/PDF/TXT check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Candidate %s\n- Media fixture presence: %s\n- Native build and offline OCR/QR/PDF/TXT + six game API check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [test, image-smoke]
@@ -200,6 +217,7 @@ jobs:
         id: fixtures
         run: |
           test -s tests/container_media_smoke.py
+          test -s tests/container_games_smoke.py
           test -s tests/fixtures/moderation-zh.jpg
           test -s tests/fixtures/moderation-qr.jpg
           test -s tests/fixtures/moderation-text.pdf
@@ -215,7 +233,7 @@ jobs:
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker run --rm --pull always --network none --platform "linux/$ARCH" \
             -v "$PWD/tests:/smoke:ro" --entrypoint python "$IMAGE@$DIGEST" \
-            -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__")'
+            -c 'import runpy; runpy.run_path("/smoke/container_media_smoke.py", run_name="__main__"); runpy.run_path("/smoke/container_games_smoke.py", run_name="__main__")'
       - name: Summarize native published-image verification
         if: always()
         env:
@@ -223,7 +241,7 @@ jobs:
           FIXTURES: ${{ steps.fixtures.outcome }}
           SMOKE: ${{ steps.published_smoke.outcome }}
         run: |
-          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR/PDF/TXT check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Published %s\n- Media fixture presence: %s\n- Native pull and offline OCR/QR/PDF/TXT + six game API check: %s\n' "$ARCH" "$FIXTURES" "$SMOKE" >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: [test, publish, published-smoke]

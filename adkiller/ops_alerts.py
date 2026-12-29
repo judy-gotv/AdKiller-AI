@@ -23,6 +23,7 @@ CATEGORIES = {
     "backup": ("备份 / 校验异常", "高"),
     "heartbeat": ("容器心跳写入失败", "高"),
     "worker": ("后台任务异常", "高"),
+    "game_server": ("棋牌本地服务启动异常", "中"),
     "announcement": ("公告发送异常", "中"),
     "announcement_pin": ("公告置顶异常", "中"),
     "announcement_unpin": ("公告取消置顶异常", "中"),

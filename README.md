@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.2.8</h1>
+<h1 align="center">AI-智能广告杀手 v0.2.9</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -11,7 +11,22 @@
 
 ---
 
-## v0.2.8 更新一览：九项审核、权限与运营扩展
+## v0.2.9 更新一览：文本查杀辅助、独立运维及可视化棋牌
+
+| 功能 | 入口与实际行为 |
+| --- | --- |
+| **81 · 拆分式广告识别** | 同群同成员同话题，60秒内短消息组合检测，原始消息必须仍有效。仅生成人工复核候选，不额外向 AI 发送历史文本。 |
+| **82 · 伪装链接检测** | 检查真实链接域名与显示文字不一致、可疑域名仿冒及 URL 用户信息，不访问或跟随链接。 |
+| **83 · 变形广告识别** | 本地规范化零宽字符、特殊符号、有限形近及谐音映射，识别新的广告招揽和引流证据；不单凭启发式证据处罚。 |
+| **85 · 独立异常通知接收人** | 独立设置真实具备配置权限的群管理员，不再跟随查杀日志或申诉绑定；私聊提醒独立开关。 |
+| **86 · AI 费用估算** | 按群、实际主备模型配置输入/输出费率，查看 UTC 日/月已知 Token 的估算金额及未知/未计价记录；设置金额预警，不是账单或扣费。 |
+| **199–204 · 免费棋牌娱乐大厅** | 斗地主、四川麻将、广东麻将、掼蛋、跑得快、升级（拖拉机）六种真人游戏，Telegram Mini App 真实可视化牌桌、创建/匹配/邀请房间、服务端牌型验证和暗牌隔离、倒计时托管、重连、战绩及自愿排行榜。广东麻将可单独设置胡牌与荣誉分规则。仅支持文档所列规则变体，不提供任何付费、下注、兑换筹码或现金功能。 |
+
+文本三项：群内 `/config → 审核与风控`，独立开关、人工复核记录。保持原处罚模式、豁免、审核范围及既有 AI 判断；不会仅凭新启发式线索擅自封禁。独立通知和费用估算：`/config → 模板、自检与试点 → 本群运维私聊`。棋牌默认关闭；须配置 HTTPS 反代，开放全局「免费棋牌大厅」试点，再在群内 `/config → 免费棋牌娱乐大厅` 逐项开启，成员发送 `/games` 进入私聊牌桌。旧版本无需改变现有 Docker 端口即可继续广告查杀。
+
+[文本增强风控](docs/text-evidence-v029.md) · [独立通知与费用估算](docs/ops-cost-v029.md) · **[可视化棋牌部署和完整规则说明](docs/games-deploy.md)**
+
+## v0.2.8 更新回顾：九项审核、权限与运营扩展
 
 | 功能 | 入口与实际行为 |
 | --- | --- |
@@ -143,11 +158,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.8`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.2.9`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.8 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.8/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.2.9 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.2.9/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest
@@ -157,6 +172,8 @@ docker run -d --name adkiller-restore --restart unless-stopped \
   ghcr.io/judy-gotv/adkiller-ai:latest
 docker logs --tail 50 adkiller-restore
 ```
+
+**可选棋牌大厅：** 六种可视化真人游戏需要 HTTPS 反向代理和本机端口映射；不使用时无需新增端口。参见 [棋牌 Docker Run 部署示例](docs/games-deploy.md)。
 
 Bot 启动后，私聊它发送 `/start`，群内使用 `/config`。数据保存在挂载的 `data/`；升级后可用 `docker inspect --format '{{.State.Health.Status}}' adkiller-restore` 查看示例容器的自检状态，再用一条新的 Telegram 命令验证 Bot 能响应。
 
@@ -307,10 +324,11 @@ sudo systemctl enable --now "adkiller-updater@$(systemd-escape --path "$PWD").se
 | `/appeal` | 私聊 | 查看并提交自己的解封申请（群管开启后可用） |
 | `/shop` | 群内 | 浏览本群商品目录（群管开启后可用） |
 | `/raffle` | 群内 | 查看免费抽奖提示；报名请点活动卡片 |
+| `/games` | 群内 | 打开本群免费棋牌大厅（需 HTTPS、试点及群配置） |
 
 ## 📦 GitHub Actions 镜像发布
 
-`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.2`）。工作流检出标签源码、核对版本、运行回归测试，再构建并检查两种架构的镜像。对包含新版测试的标签，发布前后都会在容器内离线验证中文 OCR 和二维码。正式发布保留版本标签；仅把最新且通过校验的稳定版同时标为 `latest`，重跑历史标签不会将 `latest` 倒退。不会部署线上 Bot。
+`main` 和 PR 会跑测试；版本标签用于发布镜像。如果标签构建未自动触发，打开 GitHub Actions → **Multi-arch container** → **Run workflow**，选 `main` 并输入已存在的标签（如 `v0.2.2`）。工作流检出标签源码、核对版本、运行回归测试，再构建并检查两种架构的镜像。对本版标签，发布前后都会在容器内离线验证中文 OCR、二维码、PDF/TXT 和六种游戏的真实 API；浏览器联机测试也必须通过。正式发布保留版本标签；仅把最新且通过校验的稳定版同时标为 `latest`，重跑历史标签不会将 `latest` 倒退。不会部署线上 Bot。
 
 
 ## 📝 自动封禁、解封申诉与私聊日志

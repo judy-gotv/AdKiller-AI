@@ -112,3 +112,35 @@ footer { padding:22px 0 8px; font-size:.72rem; color:#8a9a90; text-align:center;
 .public-tiles .public-seat { border-top:1px solid var(--line); padding:10px 0; font-size:.8rem; }
 .public-tiles .melds { justify-content:flex-start; margin:5px 0; gap:4px; }
 .public-tiles .card { width:30px; min-width:30px; height:40px; font-size:.75rem; }
+
+/* Keep status and public play cards clear of adjacent player seats. */
+.table-center { padding-inline:clamp(76px,20%,190px); }
+.seat { max-width:min(24%,150px); }
+.hand button.card:disabled { opacity:.83; }
+.card.tile { position:relative; gap:2px; background:linear-gradient(145deg,#fffff6,#e7ead0); }
+.tile-rank { color:#234e32;font-size:1.15em;line-height:1; }
+.tile-wan { color:#b62839;font-size:1.15em;line-height:1; }
+.tile-corner { font-size:.57em; line-height:1; color:#255f42; }
+.tile-pips { display:grid;grid-template-columns:repeat(3,1fr);gap:2px;align-items:center;justify-items:center;width:85%; }
+.tile-pips.pips-1 { grid-template-columns:1fr; }
+.tile-pips.pips-2,.tile-pips.pips-4 { grid-template-columns:repeat(2,1fr); }
+.tile-pips i { display:block; background:#26764c; }
+.tile-pips.circles i { border:2px solid #277351;background:#faf5db;border-radius:50%;width:7px;height:7px; }
+.tile-pips.circles i:nth-child(3n+1) { border-color:#b82d36; }
+.tile-pips.circles.pips-1 i { width:18px;height:18px;border-width:4px;border-color:#256b50; }
+.tile-pips.bamboo i { border-radius:2px;width:3px;height:8px;box-shadow:1px 0 #174f31; }
+.tile-pips.bamboo.pips-1 i { width:5px;height:20px; }
+.tile-pips.bamboo i:nth-child(3n+1) { background:#b82d36;box-shadow:1px 0 #72232d; }
+.tile-honor { color:#216144; font-size:1.4em; }
+.tile-honor.tile-white { color:#35454d; border:1px solid #35454d; padding:3px; border-radius:3px; }
+.card.tile.red .tile-honor { color:#b62839; }
+.public-tiles .tile-pips i,.melds .tile-pips i { width:4px;height:5px;border-width:1px; }
+@media(max-width:620px) {
+ .table-center { padding-inline:clamp(69px,22%,92px); }
+ .game-status { font-size:.88rem; }
+ .seat { max-width:23%; }
+ .seat .melds { display:none; } /* full public melds/discards are kept in the details panel */
+ .table-cards { max-width:100%; }
+ .tile-pips { gap:1px; }
+ .tile-pips.circles i { width:6px;height:6px;border-width:1.5px; }
+}

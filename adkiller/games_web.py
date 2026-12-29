@@ -105,6 +105,10 @@ class GameService:
         self.error=""
         self.rate=OrderedDict()
         self.members=OrderedDict()
+        self.member_epoch=OrderedDict()
+        self.move_rates=OrderedDict()
+        self.global_moves=deque()
+        self.entries=OrderedDict()
         self.member_slots=asyncio.Semaphore(12)
 
     @property
@@ -131,8 +135,9 @@ class GameService:
         now=time.monotonic()
         key=(cid,uid)
         hit=self.members.get(key)
-        if not fresh and hit and now-hit[0]<8:
+        if not fresh and hit and now-hit[0]<15:
             return hit[1]
+        epoch=self.member_epoch.get(key,0)
         try:
             async with asyncio.timeout(5), self.member_slots:
                 member=await self.bot.get_chat_member(cid,uid)
@@ -140,6 +145,9 @@ class GameService:
         except Exception:
             # Network/permissions unknown is not a proven membership.
             ok=False
+        if epoch!=self.member_epoch.get(key,0):
+            # A membership event arrived during the lookup. Retry from fresh state.
+            return False
         self.members[key]=(time.monotonic(),ok)
         self.members.move_to_end(key)
         while len(self.members)>2048:
@@ -147,7 +155,11 @@ class GameService:
         return ok and self.allowed_group(cid)
 
     def invalidate_member(self,cid,uid):
-        self.members.pop((cid,uid),None)
+        key=(cid,uid)
+        self.member_epoch[key]=self.member_epoch.get(key,0)+1
+        self.member_epoch.move_to_end(key)
+        while len(self.member_epoch)>4096:self.member_epoch.popitem(last=False)
+        self.members.pop(key,None)
 
     def permit_rate(self,uid):
         now=time.monotonic()
@@ -162,6 +174,28 @@ class GameService:
         q.append(now)
         return True
 
+    def permit_entry(self,cid,uid):
+        now=time.monotonic()
+        key=(cid,uid)
+        if now-self.entries.get(key,-100)<10:return False
+        groupkey=(cid,0)
+        if now-self.entries.get(groupkey,-100)<2:return False
+        self.entries[key]=now;self.entries[groupkey]=now
+        self.entries.move_to_end(key);self.entries.move_to_end(groupkey)
+        while len(self.entries)>4096:self.entries.popitem(last=False)
+        return True
+
+    def permit_move(self,uid):
+        now=time.monotonic()
+        q=self.move_rates.setdefault(uid,deque())
+        self.move_rates.move_to_end(uid)
+        while len(self.move_rates)>4096:self.move_rates.popitem(last=False)
+        while q and q[0]<now-10:q.popleft()
+        while self.global_moves and self.global_moves[0]<now-1:self.global_moves.popleft()
+        if len(q)>=12 or len(self.global_moves)>=30:return False
+        q.append(now);self.global_moves.append(now)
+        return True
+
     def url(self,cid,rid=None):
         return self.web_url+"?"+urlencode({"chat":str(cid),**({"room":rid} if rid else {})})
 
@@ -171,16 +205,16 @@ class GameService:
             return ""
         return "https://t.me/"+name+"?start=games_"+str(-cid)+(("_"+rid) if rid else "")
 
-    def response(self,cid,uid,room=None):
+    def response(self,cid,uid,room=None,*,lobby=True,rank=False):
         _,modes,_=self.store.settings(cid)
         return {
             "ok":True,"chat_id":str(cid),
-            "lobby":self.store.list_rooms(cid,modes),
+            "lobby":self.store.list_rooms(cid,modes) if lobby else [],
             "room":self.store.public_room(room,uid) if room is not None else None,
             "kinds":[{"id":kind,"label":KINDS[kind][0],"capacity":KINDS[kind][1]}
                      for kind in KINDS if kind in modes],
             "rank_visible":self.store.visible(cid,uid),
-            "leaderboard":self.store.leaderboard(cid),
+            "leaderboard":self.store.leaderboard(cid) if rank else [],
             "invite_url":self.invite_url(cid,room["id"]) if room is not None else self.invite_url(cid),
         }
 
@@ -223,7 +257,7 @@ class GameService:
             if op=="visibility":
                 self.store.set_visible(cid,uid,data.get("visible"))
             r=self.store.active(cid,uid)
-            res=self.response(cid,uid,r if r is not None and self.mode_active(cid,r["kind"]) else None)
+            res=self.response(cid,uid,r if r is not None and self.mode_active(cid,r["kind"]) else None, rank=op in {"history","visibility"})
             if op=="history":
                 res["history"]=self.store.history(cid,uid)
             return res
@@ -267,10 +301,12 @@ class GameService:
                     raise ValueError("有玩家已离群或权限查询失败，请检查后重试")
                 r=self.store.start(cid,rid,uid,rev,time.time())
             elif op=="move":
+                if not self.permit_move(uid):
+                    raise ValueError("出牌频率过高，请稍后")
                 r=self.store.move(cid,rid,uid,self._rev(data),data.get("action"),now)
             else:
                 raise ValueError("不支持的操作")
-        return self.response(cid,uid,r)
+        return self.response(cid,uid,r,lobby=op=="leave")
 
     def origin(self):
         u=urlsplit(self.web_url)
@@ -336,9 +372,14 @@ class GameService:
             self.runner=runner
             self.worker=asyncio.create_task(self.run_worker())
             logger.info("棋牌 Mini App 本地服务已启动；需独立配置 HTTPS 反代与群组开关")
+            from .ops_alerts import recover
+            recover(self.engine,0,"game_server")
         except Exception:
             self.error="棋牌服务未启动，请检查 HTTPS 地址、静态文件或端口。"
             logger.warning("%s",self.error)
+            from .ops_alerts import report
+            try:await report(self.engine,bot,0,"game_server")
+            except Exception:pass
 
     async def stop(self):
         if self.worker:
@@ -352,6 +393,8 @@ class GameService:
     def tick(self,now):
         for r in self.store.due(now):
             if group_held(self.engine,r["chat_id"]):
+                binding=self.engine.group_migrations.binding(r["chat_id"])
+                if binding and binding["state"]=="waiting":continue
                 # Old source room IDs are never retargeted to a migrated group.
                 if r["phase"]=="waiting" and r["deadline"]<=now:
                     self.store.cancel(r,now,"旧群房间已过期")

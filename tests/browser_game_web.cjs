@@ -65,7 +65,8 @@ const playing={...waiting,phase:'playing',revision:2,deadline:Math.floor(Date.no
     await outside.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({body:''}));
     await outside.route('https://game.example/**',r=>{
       if(r.request().url().endsWith('/api')){calls++;return r.abort();}
-      const f=path.basename(new URL(r.request().url()).pathname)||'index.html';
+      const urlPath=new URL(r.request().url()).pathname;
+      const f=urlPath.endsWith('/')?'index.html':path.basename(urlPath);
       return r.fulfill({contentType:f.endsWith('.js')?'application/javascript':f.endsWith('.css')?'text/css':'text/html',body:readFileSync(path.join(root,f))});
     });
     await outside.goto('https://game.example/games/');

@@ -48,6 +48,8 @@ class GamesStore:
         CREATE TABLE IF NOT EXISTS game_settings(
             chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
             modes TEXT NOT NULL DEFAULT '[]', seconds INTEGER NOT NULL DEFAULT 40);
+        CREATE TABLE IF NOT EXISTS game_gd_rules(
+            chat_id INTEGER PRIMARY KEY, rules TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS game_rooms(
             id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, kind TEXT NOT NULL,
             phase TEXT NOT NULL, host INTEGER NOT NULL, revision INTEGER NOT NULL,
@@ -88,6 +90,17 @@ class GamesStore:
                 (cid, on, encode(sorted(modes)), delay))
         return on, modes, delay
 
+    def gd_rules(self,cid):
+        from .game_mahjong import validate_gd_rules
+        row=self.conn.execute("SELECT rules FROM game_gd_rules WHERE chat_id=?",(cid,)).fetchone()
+        return validate_gd_rules(json.loads(row[0]) if row else None)
+
+    def set_gd_rules(self,cid,rules):
+        from .game_mahjong import validate_gd_rules
+        rules=validate_gd_rules(rules)
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO game_gd_rules VALUES(?,?)",(cid,encode(rules)))
+
     def visible(self, cid, uid):
         r = self.conn.execute("SELECT visible FROM game_rank_visibility WHERE chat_id=? AND user_id=?",
                               (cid, uid)).fetchone()
@@ -98,6 +111,8 @@ class GamesStore:
             raise ValueError("无效公开设置")
         with self.conn:
             if visible:
+                if not self.visible(cid,uid) and (self.conn.execute("SELECT COUNT(*) FROM game_rank_visibility WHERE chat_id=?",(cid,)).fetchone()[0]>=2000 or self.conn.execute("SELECT COUNT(*) FROM game_rank_visibility").fetchone()[0]>=50000):
+                    raise ValueError("排行榜公开名额已满")
                 self.conn.execute("INSERT OR REPLACE INTO game_rank_visibility VALUES(?,?,1)", (cid, uid))
             else:
                 self.conn.execute("DELETE FROM game_rank_visibility WHERE chat_id=? AND user_id=?", (cid, uid))
@@ -190,7 +205,8 @@ class GamesStore:
             raise ValueError("房间信息已变化，请刷新")
         if len(self.seats(rid)) != KINDS[r["kind"]][1]:
             raise ValueError("人数未满")
-        state = engine_for(r["kind"]).new_game(r["kind"])
+        plugin=engine_for(r["kind"])
+        state = plugin.new_game(r["kind"],rules=self.gd_rules(cid)) if r["kind"]=="guangdong" else plugin.new_game(r["kind"])
         self._validate_state(state, r["kind"])
         if state["finished"]:
             raise ValueError("开局状态异常")
