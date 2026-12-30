@@ -6,8 +6,9 @@ const {chromium}=require('playwright');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const token='12345:synthetic';
-function signed(uid) {
+function signed(uid,startParam) {
   const fields={auth_date:String(Math.floor(Date.now()/1000)),query_id:'fixture-'+uid,user:JSON.stringify({id:uid,first_name:'玩家'+uid})};
+  if(startParam)fields.start_param=startParam;
   const check=Object.keys(fields).sort().map(k=>k+'='+fields[k]).join('\n');
   fields.hash=crypto.createHmac('sha256',crypto.createHmac('sha256','WebAppData').update(token).digest()).update(check).digest('hex');
   return new URLSearchParams(fields).toString();
@@ -45,7 +46,7 @@ function signed(uid) {
         await r.fulfill({status:res.status,headers,body:Buffer.from(await res.arrayBuffer())});
       });
       const hash=rawInit===null?'':'#'+new URLSearchParams({tgWebAppData:rawInit,tgWebAppVersion:'8.0',tgWebAppPlatform:'tdesktop'});
-      await p.goto('https://game.example/games/?chat='+cid+(rid?'&room='+rid:'')+hash,{waitUntil:'commit'});
+      await p.goto('https://game.example/games/'+(cid?'?chat='+cid+(rid?'&room='+rid:''):'')+hash,{waitUntil:'commit'});
       return p;
     }
     async function client(uid,cid,rid,desktop=false){
@@ -84,6 +85,20 @@ function signed(uid) {
     await invalid.close();
     console.log('Blocked SDK, signed launch fallback, unauthenticated gate and invalid signature verified.');
 
+    // A signed Main Mini App room invitation opens the exact table, not the
+    // lobby or an unrelated room. Group membership remains server-verified.
+    const h=await client(1,'-10023456',null);
+    await h.locator('.game').filter({has:h.getByRole('heading',{name:'斗地主',exact:true})}).getByRole('button',{name:'创建牌桌'}).click();
+    await h.getByRole('button',{name:'开始游戏'}).waitFor();
+    const invite=new URL(h.url()).searchParams.get('room');
+    const direct=await prepareClient(2,null,null,false,{sdkBlocked:true,rawInit:signed(2,'games_10023456_'+invite)});
+    await direct.getByText('等待玩家',{exact:true}).waitFor({timeout:10000});
+    assert.equal(new URL(direct.url()).searchParams.get('room'),invite);
+    await direct.getByRole('button',{name:'离开房间'}).click();
+    await direct.getByRole('heading',{name:'斗地主',exact:true}).waitFor();
+    await direct.close();
+    await h.getByRole('button',{name:'离开房间'}).click();await h.getByRole('heading',{name:'斗地主',exact:true}).waitFor();await h.close();
+    console.log('Signed main app room link enters and seats the correct player.');
     let pages=await create('斗地主','-10023456',3);
     const [host,peer]=pages;
     await host.getByRole('button',{name:'叫3分'}).click();

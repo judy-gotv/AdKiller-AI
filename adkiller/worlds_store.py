@@ -181,10 +181,8 @@ class WorldService:
         if ops is not None and ops.store.mode("worlds") in {"public","pilot"}:
             self.store.tick(now)
 
-    def invite_url(self,cid):
-        username=getattr(self.games.bot,"username","")
-        if not username or not re.fullmatch(r"[A-Za-z0-9_]{5,32}",username):return ""
-        return f"https://t.me/{username}?start=worlds_{-cid}"
+    def invite_url(self,cid,kind=None,*,private=False):
+        return self.games.invites.link(cid,f"worlds_{-cid}"+(f"_{kind}" if kind in WORLD_KINDS else ""),private=private)
 
-    def url(self,cid):
-        return self.games.web_url+f"worlds/?chat={cid}&ui=3"
+    def url(self,cid,kind=None):
+        return self.games.web_url+f"worlds/?chat={cid}&ui=4"+(f"&kind={kind}" if kind in WORLD_KINDS else "")

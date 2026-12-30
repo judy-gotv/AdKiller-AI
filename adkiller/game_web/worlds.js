@@ -305,7 +305,10 @@ window.AdkillerWorlds = Object.create(null);
       return;
     }
     started=true;connection("connecting","正在验证身份");
-    run("world_lobby");
+    run("world_lobby").then(data=>{
+      const requested=query.get("kind");
+      if(data&&hasKind(requested)&&available.has(requested))openWorld(requested);
+    });
   }
   function start() {
     $("lobby-refresh").addEventListener("click",()=>run("world_lobby"));

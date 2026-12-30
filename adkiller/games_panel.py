@@ -12,7 +12,7 @@ from .games_store import KINDS, TURN_SECONDS
 from .group_migration import group_held
 from .module_roles import module_allowed
 
-PATTERN=r"^games:(?:home|toggle|mode|seconds|gd|gdrule|rooms|cancel|confirm):-[1-9][0-9]{0,18}(?::[a-z0-9_]{1,24})?$"
+PATTERN=r"^games:(?:home|toggle|mode|seconds|gd|gdrule|rooms|cancel|confirm|invites|direct):-[1-9][0-9]{0,18}(?::[a-z0-9_]{1,24})?$"
 START=re.compile(r"games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24}))?$")
 
 
@@ -23,6 +23,7 @@ def btn(label,op,cid,suffix=None):
 def panel_view(engine,cid,notice=""):
     service=engine.games
     on,modes,seconds=service.store.settings(cid)
+    room_cards,_,direct=service.invites.settings(cid)
     n=service.store.conn.execute("SELECT COUNT(*) FROM game_rooms WHERE chat_id=? AND phase IN ('waiting','playing')",(cid,)).fetchone()[0]
     lines=[
         "🀄 免费棋牌娱乐大厅",
@@ -32,11 +33,15 @@ def panel_view(engine,cid,notice=""):
         f"• Mini App 服务：{'本地服务已启动（仍需有效 HTTPS 反代）' if service.ready else (service.error or '未配置 HTTPS 服务')}",
         f"• 出牌倒计时：{seconds}秒，超时自动托管",
         f"• 活跃房间：{n} / 12",
-        "启用大厅并分别开启游戏后，群成员发送 /games，经私聊按钮打开牌桌。",
+        "启用大厅及游戏后，群成员发送 /games。启用房间邀请卡后，新建房自动发到原群，状态同步更新。",
         "关闭大厅/游戏只暂停该功能，未完成房间会在时限后结束；不影响广告查杀。"
     ]
     if notice:lines.append(notice)
     rows=[[btn("关闭大厅" if on else "开启大厅","toggle",cid)]]
+    rows.extend([[btn("群内房间邀请卡："+("开启" if room_cards else "关闭"),"invites",cid)],
+                 [btn("直开 Mini App："+("开启" if direct else "关闭"),"direct",cid)]])
+    lines.append(service.invites.recent(cid,"room"))
+    lines.append("直开状态："+("已验证 BotFather 主应用" if service.invites.direct(cid) else "备用私聊入口（直开需配置 BotFather）"))
     rows.extend([[btn(("✅ " if k in modes else "⏸ ")+v[0],"mode",cid,k)] for k,v in KINDS.items()])
     rows.extend([[btn(("✅ " if v==seconds else "")+f"{v}秒","seconds",cid,str(v)) for v in TURN_SECONDS],
                  [btn("广东麻将胡牌及荣誉分规则","gd",cid)],
@@ -100,7 +105,19 @@ async def handle_games_panel(update,context):
         return
     store=engine.games.store
     notice=""
-    if op=="toggle":
+    if op=="invites":
+        old=engine.games.invites.settings(cid)[0]
+        engine.games.invites.set(cid,"rooms",not old)
+        notice="✅ 群内房间邀请卡已"+("关闭" if old else "开启")
+    elif op=="direct":
+        old=engine.games.invites.settings(cid)[2]
+        if not old and not await engine.games.invites.detect_main_app():
+            await q.answer("请先在 BotFather 配置 Main Mini App 为游戏 HTTPS 地址，再开启。",show_alert=True);return
+        if not engine.games.allowed_group(cid):
+            await q.answer("本群已暂停或迁移，请重新打开面板",show_alert=True);return
+        engine.games.invites.set(cid,"direct",not old)
+        notice="✅ 群内直开已"+("关闭（使用私聊）" if old else "开启（棋牌及世界共用）")
+    elif op=="toggle":
         on,modes,seconds=store.settings(cid)
         store.configure(cid,enabled=not on)
         notice="✅ 已"+("关闭" if on else "开启")+"本群棋牌大厅。"
@@ -202,4 +219,4 @@ async def cmd_games(update,context):
         await msg.reply_text("无法生成机器人私聊入口，请稍后重试。")
         return
     await msg.reply_text("🀄 进入本群免费棋牌大厅，选择创建或加入房间。",
-                         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开棋牌大厅",url=link)]]))
+                         reply_markup=InlineKeyboardMarkup(engine.games.invites.buttons(cid,f"games_{-cid}","打开棋牌大厅")))

@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.3.0</h1>
+<h1 align="center">AI-智能广告杀手 v0.3.1</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -10,6 +10,13 @@
 </p>
 
 ---
+
+## v0.3.1 更新：11 款游戏统一群内邀请卡
+
+- 六款棋牌：新建好友房自动在原群发送真实邀请卡，房主、人数、规则、等待/满员/对局中/结束状态实时投影、更新同一消息，不重复刷屏。
+- 五款联机世界：`/worlds` 发布已开放世界的活动邀请卡，也可用 `/worlds farm|beast|chess|planet|island` 发布指定世界卡，显示实际活动和进度。
+- 两个邀请卡独立群级开关，默认关闭；在 BotFather 设置 Main Mini App 后，通过群面板开启直开模式，一键进入指定牌桌（验证身份及空位后入座）或指定可视化世界，保留私聊入口。
+- 现有玩法、数据及查杀不变。详见 [群内邀请卡及 BotFather 配置](docs/game-invites.md)。
 
 ## v0.3.0 更新：五个大型可视化联机世界
 
@@ -178,11 +185,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.0`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.1`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.0 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.0/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.1 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.1/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest

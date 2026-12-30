@@ -7,8 +7,9 @@ const path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const token='12345:synthetic';
 const CID='-10023456',OTHER='-10034567';
-function signed(uid) {
+function signed(uid,startParam) {
   const fields={auth_date:String(Math.floor(Date.now()/1000)),query_id:'world-fixture-'+uid,user:JSON.stringify({id:uid,first_name:'Synthetic'+uid})};
+  if(startParam)fields.start_param=startParam;
   const check=Object.keys(fields).sort().map(k=>k+'='+fields[k]).join('\n');
   fields.hash=crypto.createHmac('sha256',crypto.createHmac('sha256','WebAppData').update(token).digest()).update(check).digest('hex');
   return new URLSearchParams(fields).toString();
@@ -24,7 +25,7 @@ function signed(uid) {
     });
     browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,headless:true,args:['--no-sandbox']});
     const errors=[];
-    async function client(uid,cid,desktop=false){
+    async function client(uid,cid,desktop=false,directKind=null){
       const p=await browser.newPage({viewport:desktop?{width:1100,height:900}:{width:390,height:844}});
       const record={last:null,action:null};p.on('pageerror',e=>errors.push(e.message));
       // No SDK network dependency; launch data in genuine signed test fragment.
@@ -40,7 +41,11 @@ function signed(uid) {
         }
         await r.fulfill({status:resp.status,headers,body:bytes});
       });
-      await p.goto('https://game.example/games/worlds/?chat='+cid+'&ui=3#'+new URLSearchParams({tgWebAppData:signed(uid),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=4')+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      if(directKind){
+        await p.locator(`.${directKind}-world`).waitFor({timeout:12000});
+        assert.equal(record.last.kind,directKind);return {p};
+      }
       await p.locator('[data-world-kind="farm"]').waitFor({timeout:12000});
       assert.equal(await p.locator('#world-list button[data-world-kind]').count(),5);
       const open=async kind=>{await p.locator(`[data-world-kind="${kind}"]`).click();await p.locator(`.${kind}-world`).waitFor();await p.locator('#world-content[aria-busy="false"]').waitFor();assert.equal(record.last.kind,kind);return record.last.state;};
@@ -49,6 +54,10 @@ function signed(uid) {
       const snap=async kind=>{assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);if(process.env.SCREENSHOT_PREFIX)await p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-'+kind+'.png',fullPage:true});};
       return {p,record,open,act,back,snap};
     }
+    for(const kind of ['farm','beast','chess','planet','island']){
+      const linked=await client(3,CID,false,kind);await linked.p.close();
+    }
+    console.log('All five signed direct world links open the intended visual world.');
     const a=await client(1,CID);const b=await client(2,OTHER,true);
     if(process.env.SCREENSHOT_PREFIX)await a.p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-lobby.png',fullPage:true});
     await a.open('farm');let s=await a.act(a.p.getByRole('button',{name:'加入农场队'}));assert.equal(s.role,'farm');

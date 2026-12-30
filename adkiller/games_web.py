@@ -112,6 +112,9 @@ class GameService:
         self.entries=OrderedDict()
         self.member_slots=asyncio.Semaphore(12)
         self.worlds=WorldService(self)
+        from .game_invites import GameInvites
+        self.invites=GameInvites(self)
+        self.invite_worker=None
 
     @property
     def ready(self):
@@ -199,13 +202,10 @@ class GameService:
         return True
 
     def url(self,cid,rid=None):
-        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"2",**({"room":rid} if rid else {})})
+        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"4",**({"room":rid} if rid else {})})
 
-    def invite_url(self,cid,rid=None):
-        name=getattr(self.bot,"username","")
-        if not name:
-            return ""
-        return "https://t.me/"+name+"?start=games_"+str(-cid)+(("_"+rid) if rid else "")
+    def invite_url(self,cid,rid=None,*,private=False):
+        return self.invites.link(cid,"games_"+str(-cid)+(("_"+rid) if rid else ""),private=private)
 
     def response(self,cid,uid,room=None,*,lobby=True,rank=False):
         _,modes,_=self.store.settings(cid)
@@ -216,6 +216,7 @@ class GameService:
             "kinds":[{"id":kind,"label":KINDS[kind][0],"capacity":KINDS[kind][1]}
                      for kind in KINDS if kind in modes],
             "rank_visible":self.store.visible(cid,uid),
+            "room_invites":self.invites.settings(cid)[0],
             "leaderboard":self.store.leaderboard(cid) if rank else [],
             "invite_url":self.invite_url(cid,room["id"]) if room is not None else self.invite_url(cid),
         }
@@ -281,6 +282,8 @@ class GameService:
                         break
             if r is None:
                 r=self.store.create(cid,uid,name,kind,now)
+                try:self.invites.queue_room(r,uid,now)
+                except Exception:logger.warning("Game invitation enqueue failed")
         else:
             rid=self._id(data)
             r=self.store.room(cid,rid)
@@ -387,6 +390,8 @@ class GameService:
                 raise
             self.runner=runner
             self.worker=asyncio.create_task(self.run_worker())
+            await self.invites.detect_main_app()
+            self.invite_worker=asyncio.create_task(self.invites.run())
             logger.info("棋牌 Mini App 本地服务已启动；需独立配置 HTTPS 反代与群组开关")
             from .ops_alerts import recover
             recover(self.engine,0,"game_server")
@@ -398,6 +403,10 @@ class GameService:
             except Exception:pass
 
     async def stop(self):
+        if self.invite_worker:
+            self.invite_worker.cancel()
+            await asyncio.gather(self.invite_worker,return_exceptions=True)
+            self.invite_worker=None
         if self.worker:
             self.worker.cancel()
             await asyncio.gather(self.worker,return_exceptions=True)

@@ -12,8 +12,8 @@ from telegram.error import TelegramError
 from .module_roles import module_allowed, live_member
 from .worlds_store import WORLD_KINDS
 
-PATTERN=r"^worlds:(?:home|enable|disable|on|off|admin|ask|confirm):-[1-9][0-9]{0,18}(?::[A-Za-z0-9_]{1,40}){0,2}$"
-START=re.compile(r"worlds_([1-9][0-9]{0,18})\Z")
+PATTERN=r"^worlds:(?:home|enable|disable|on|off|admin|ask|confirm|invites|direct):-[1-9][0-9]{0,18}(?::[A-Za-z0-9_]{1,40}){0,2}$"
+START=re.compile(r"worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island))?\Z")
 
 
 def btn(label,op,cid,*args):
@@ -24,13 +24,18 @@ def btn(label,op,cid,*args):
 
 def panel_view(service,cid,owner,notice=""):
     on,modes=service.store.settings(cid)
+    _,cards,direct=service.games.invites.settings(cid)
     lines=["🌏 大型联机世界 · 可视化游戏", "同一机器人下、准入群之间共享全服世界。所有玩法独立免费、无下注与现金兑换。",
            f"本群大厅：{'开启' if on else '关闭'}",f"全局试点：{'准入' if service.pilot(cid) else '未准入或暂停'}",
            f"Mini App 服务：{'已启动（需 HTTPS 反代）' if service.games.ready and service.assets_ready() else '未配置、资源缺失或未启动'}",
-           "成员在本群发送 /worlds，通过私聊进入。关闭本群开关只停止本群入口，其他群和共享赛季不重置。"]
+           "成员在本群发送 /worlds；启用活动邀请卡后，可按世界直达。关闭本群开关只停止本群入口，其他群和共享赛季不重置。"]
     if not service.pilot(cid):lines.append("主人：返回群设置 → 模板、自检与试点 → 功能试点与本群暂停 → 大型联机世界。")
     if notice:lines.append(notice)
     rows=[[btn("关闭本群世界大厅" if on else "开启本群世界大厅","disable" if on else "enable",cid)]]
+    rows.extend([[btn("群内活动邀请卡："+("开启" if cards else "关闭"),"invites",cid)],
+                 [btn("直开 Mini App："+("开启" if direct else "关闭"),"direct",cid)]])
+    lines.append(service.games.invites.recent(cid,"world"))
+    lines.append("直开状态："+("已验证 BotFather 主应用" if service.games.invites.direct(cid) else "备用私聊入口"))
     for k,(label,_) in WORLD_KINDS.items():
         row=[btn(("✅ " if k in modes else "⏸ ")+label,"off" if k in modes else "on",cid,k)]
         if owner:row.append(btn("全服设置","admin",cid,k))
@@ -71,7 +76,17 @@ async def callback(update,context):
         await q.answer("全服设置仅机器人所有者可操作",show_alert=True);return
     notice="";now=time.time()
     try:
-        if op in {"enable","disable"} and not args:
+        if op=="invites" and not args:
+            old=s.games.invites.settings(cid)[1];s.games.invites.set(cid,"worlds",not old)
+            notice="✅ 群内活动邀请卡已"+("关闭" if old else "开启")
+        elif op=="direct" and not args:
+            old=s.games.invites.settings(cid)[2]
+            if not old and not await s.games.invites.detect_main_app():
+                await q.answer("请先在 BotFather 配置 Main Mini App 为游戏 HTTPS 地址，再开启。",show_alert=True);return
+            if not s.games.allowed_group(cid):
+                await q.answer("本群已暂停或迁移，请重新打开面板",show_alert=True);return
+            s.games.invites.set(cid,"direct",not old);notice="✅ 群内直开已"+("关闭" if old else "开启（棋牌及世界共用）")
+        elif op in {"enable","disable"} and not args:
             s.store.configure(cid,"lobby",op=="enable");notice="✅ 本群世界大厅已"+("开启" if op=="enable" else "关闭")
         elif op in {"on","off"} and len(args)==1 and args[0] in WORLD_KINDS:
             s.store.configure(cid,args[0],op=="on");notice=f"✅ {WORLD_KINDS[args[0]][0]} 已"+("开启" if op=="on" else "暂停")
@@ -104,11 +119,13 @@ async def worlds_start(update,context):
     match=START.fullmatch(args[0]);s=context.application.bot_data["engine"].games.worlds
     if not match or not 0<int(match[1])<2**63:
         await msg.reply_text("无效世界入口，请从原群 /worlds 打开");return True
-    cid=-int(match[1])
+    cid=-int(match[1]);kind=match[2]
     if not uid or uid.is_bot or not msg or msg.chat.type!=ChatType.PRIVATE or msg.chat.id!=uid.id:return True
     if not s.active(cid) or not await s.games.current_member(cid,uid.id) or not s.active(cid):
         await msg.reply_text("本群大型联机世界未开放，或无法确认成员身份。");return True
-    await msg.reply_text("🌏 大型联机世界 · 选择免费可视化游戏",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开大型联机世界",web_app=WebAppInfo(s.url(cid)))]]));return True
+    if kind and not s.mode_active(cid,kind):
+        await msg.reply_text("此世界暂未开放，请返回原群重试。");return True
+    await msg.reply_text("🌏 大型联机世界 · "+(WORLD_KINDS[kind][0] if kind else "选择免费可视化游戏"),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开"+(WORLD_KINDS[kind][0] if kind else "大型联机世界"),web_app=WebAppInfo(s.url(cid,kind)))]]));return True
 
 
 async def cmd_worlds(update,context):
@@ -116,12 +133,23 @@ async def cmd_worlds(update,context):
     if not msg or not user or user.is_bot:return
     if msg.chat.type==ChatType.PRIVATE:
         await msg.reply_text("请在已开放大型联机世界的原群发送 /worlds。");return
-    if msg.chat.type not in (ChatType.GROUP,ChatType.SUPERGROUP) or getattr(msg,"sender_chat",None) or getattr(context,"args",None):return
+    if msg.chat.type not in (ChatType.GROUP,ChatType.SUPERGROUP) or getattr(msg,"sender_chat",None):return
+    args=getattr(context,"args",[]) or []
+    if len(args)>1 or (args and args[0] not in WORLD_KINDS):return
+    kind=args[0] if args else None
     cid=msg.chat.id
     if not s.games.allowed_group(cid) or not s.games.permit_entry(cid,user.id):return
     engine.mark_command_handled(cid,msg.message_id)
     if not s.active(cid):await msg.reply_text("大型联机世界未开放，可联系管理员通过 /config 开启。");return
     if not await s.games.current_member(cid,user.id) or not s.active(cid):return
-    link=s.invite_url(cid)
+    if kind and not s.mode_active(cid,kind):
+        await msg.reply_text("本群未开放此世界。");return
+    if s.games.invites.settings(cid)[1]:
+        queued=s.games.invites.queue_world(cid,kind or "all",user.id,getattr(msg,"message_thread_id",None),time.time())
+        if queued:return
+        # Repeated commands still offer a usable bounded link without reposting
+        # the five live status cards.
+    link=s.invite_url(cid,kind)
     if not link:await msg.reply_text("暂时无法生成私聊入口，请稍后重试");return
-    await msg.reply_text("🌏 免费大型联机世界：通过私聊进入可视化游戏。",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开大型联机世界",url=link)]]))
+    label=WORLD_KINDS[kind][0] if kind else "大型联机世界"
+    await msg.reply_text("🌏 免费"+label+"：进入可视化游戏。",reply_markup=InlineKeyboardMarkup(s.games.invites.buttons(cid,f"worlds_{-cid}"+(f"_{kind}" if kind else ""),"打开"+label)))

@@ -1,4 +1,4 @@
-# 免费棋牌娱乐大厅（v0.3.0）
+# 免费棋牌娱乐大厅（v0.3.1）
 
 本大厅包含六种可实际联机的游戏：斗地主、四川麻将、广东麻将、掼蛋、跑得快、升级（拖拉机）。是自托管、服务器校验的可视化 Telegram Mini App，不是独立收费游戏平台。**没有充值、付费筹码、下注、现金或实物兑换**，游戏荣誉分与商城、签到、抽奖完全隔离。
 
@@ -19,12 +19,12 @@
 2. **Docker run 示例（全新安装）**，替换为你实际的配置和数据目录：
 
    ```bash
-   docker pull ghcr.io/judy-gotv/adkiller-ai:0.3.0
+   docker pull ghcr.io/judy-gotv/adkiller-ai:0.3.1
    docker run -d --name adkiller --restart unless-stopped \
      --env-file /opt/jiqiren/.env \
      --mount type=bind,src=/opt/jiqiren/data,dst=/app/data \
      -p 127.0.0.1:8787:8787 \
-     ghcr.io/judy-gotv/adkiller-ai:0.3.0
+     ghcr.io/judy-gotv/adkiller-ai:0.3.1
    ```
 
    Compose 用户可在自己的覆盖配置中添加 `ports: ["127.0.0.1:8787:8787"]` 后重建；默认 Compose **不会映射此端口**。不要再运行上述 docker run。
@@ -46,6 +46,8 @@
 5. 群成员发送 `/games`，点击私聊机器人链接，再从私聊的 Mini App 按钮打开。选择游戏、建房/快速匹配，或输入房间号，复制邀请链接由本人分享。人数满后房主点击开始。所有操作都在真实可视化牌桌上完成，其他玩家只显示牌背/数量，牌型及合法动作由服务端验证，不由浏览器裁定。
 
 v0.3.0 另有独立 [大型联机世界大厅](worlds-deploy.md)，复用该 HTTPS，无需新增端口、域名或容器。
+
+v0.3.1 支持 [群内邀请卡与一键直开](game-invites.md)。在各群管理面板独立启用；若未配置，原私聊方式仍有效。
 
 ## 游戏、房间和保护
 

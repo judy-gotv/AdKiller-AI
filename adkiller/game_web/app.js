@@ -147,7 +147,7 @@
   }
   function renderLobby(data) {
     lastLobby = data;
-    $("group-info").textContent = chatId ? "本群专属牌桌 · 群号 "+chatId : "本群专属牌桌";
+    $("group-info").textContent = (chatId ? "本群专属牌桌 · 群号 "+chatId : "本群专属牌桌") + (data.room_invites ? " · 新建牌桌会向原群发送邀请（含房主昵称）" : "");
     const resume = $("reconnect"); resume.replaceChildren(); resume.hidden = true;
     if (data.room?.id && (data.room.phase === "waiting" || data.room.phase === "playing")) {
       resume.hidden=false;
@@ -436,10 +436,36 @@
     initData = typeof webApp?.initData === "string" && webApp.initData
       ? webApp.initData : rawLaunchData();
     if (!initData) { connection("offline", "未登录"); show("gate"); return; }
-    chatId = chatId || parseGroup(new URLSearchParams(initData).get("start_param"));
+    // A Main Mini App has a single fixed HTTPS URL. Route the signed
+    // start_param to the intended world/room, keeping initData in the fragment.
+    // The server, not this routing hint, verifies membership and signature.
+    const startParam=new URLSearchParams(initData).get("start_param")||"";
+    const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island))?$/.exec(startParam);
+    if(world){
+      const target=new URL("worlds/",location.href);
+      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","4");
+      if(world[2])target.searchParams.set("kind",world[2]);
+      const fragment=new URLSearchParams(String(location.hash||"").replace(/^#/,""));
+      fragment.set("tgWebAppData",initData);target.hash=fragment.toString();
+      location.replace(target.href);return;
+    }
+    const direct=/^games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24}))?$/.exec(startParam);
+    if(direct&&!chatId){chatId="-"+direct[1];inviteRoomId=direct[2]||"";}
+    chatId = chatId || parseGroup(startParam);
     connection("connecting", "正在验证身份");
     show("lobby");
-    perform("lobby");
+    perform("lobby").then(()=>{
+      // A signed direct room launch is an explicit join invitation. Never
+      // abandon another room, retry uncertain joins, or join a full/closed room.
+      if(!direct||!direct[2]||chatId!=="-"+direct[1]||inviteRoomId!==direct[2])return;
+      if(lastLobby.room?.id===direct[2]){
+        perform("room",{room_id:direct[2]});return;
+      }
+      if(lastLobby.room?.id)return;
+      if((lastLobby.lobby||[]).some(r=>r.id===direct[2]&&r.phase==="waiting"&&r.count<r.capacity))
+        perform("join",{room_id:direct[2]});
+      else if($( "connection").dataset.state==="online")notice("邀请房间已满、结束或暂停。可返回大厅选择其他牌桌。",true);
+    });
   }
   // Covers a late SDK providing data not present in the current fragment.
   $("telegram-sdk").addEventListener("load", initialize);
