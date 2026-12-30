@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 import math
+import unicodedata
 
 CROPS = {
     "cabbage": ("白菜", "🥬", 600, 5, 5),
@@ -47,6 +48,7 @@ CREATE INDEX IF NOT EXISTS ff_rank_stolen ON ff_player(json_extract(data,'$.stol
 CREATE INDEX IF NOT EXISTS ff_rank_victim ON ff_player(json_extract(data,'$.victim') DESC,alias) WHERE json_extract(data,'$.rank')=1;
 CREATE TABLE IF NOT EXISTS ff_reminder(uid INTEGER PRIMARY KEY, origin INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
  last REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ff_reminder_due ON ff_reminder(enabled,last);
 """
 def dump(x): return json.dumps(x,ensure_ascii=False,separators=(",",":"))
 def token(): return secrets.token_hex(8)
@@ -60,10 +62,11 @@ def initial():
     return dict(coins=100,xp=0,slots=6,seeds={k:6 if k=="cabbage" else 0 for k in CROPS},
                 goods=dict.fromkeys(CROPS,0),plots={},safe=[],items=dict.fromkeys(("dog","scarecrow","shield"),0),
                 dog=False,scarecrow=False,shield=0,decor=0,stolen=0,victim=0,notes=[],rank=False,revenge={},
-                order_day=-1,visit="",guild_visit="")
+                order_day=-1,visit="",guild_visit="",nickname="")
 class FriendFarm:
     def __init__(self,conn):
         self.conn=conn
+        self._last_cleanup=None
         conn.executescript(SCHEMA)
     def _row(self,uid):
         return self.conn.execute("SELECT * FROM ff_player WHERE uid=?",(uid,)).fetchone()
@@ -76,8 +79,10 @@ class FriendFarm:
         self.conn.execute("UPDATE ff_player SET data=?,rev=rev+1 WHERE uid=?",(dump(p),uid))
     def _cfg(self): return self.conn.execute("SELECT * FROM ff_config WHERE id=1").fetchone()
     def _day(self,now):
-        d=max(day(now),self._cfg()["latest_day"])
-        self.conn.execute("UPDATE ff_config SET latest_day=? WHERE id=1",(d,))
+        previous=self._cfg()["latest_day"]
+        d=max(day(now),previous)
+        # Ordinary polling must not write this singleton for every player.
+        if d>previous:self.conn.execute("UPDATE ff_config SET latest_day=? WHERE id=1",(d,))
         return d
     def _weather(self,d):
         w=self._cfg()["weather"]
@@ -152,14 +157,14 @@ class FriendFarm:
         for f in self.conn.execute("SELECT f.*,p.alias,p.uid FROM ff_friend f JOIN ff_player p ON p.uid=CASE WHEN f.a=? THEN f.b ELSE f.a END WHERE f.a=? OR f.b=? LIMIT 100",(uid,uid,uid)):
             info=dict(alias=f["alias"])
             if f["accepted"]:
-                fp=self._p(f["uid"]);friends.append(info|dict(level=level(fp),stolen=fp["stolen"],victim=fp["victim"],safe=f["alias"] in p["safe"],guild=self._g_view(self._guild(f["uid"]),uid,now)))
+                fp=self._p(f["uid"]);friends.append(info|dict(nickname=fp.get("nickname",""),level=level(fp),stolen=fp["stolen"],victim=fp["victim"],safe=f["alias"] in p["safe"],guild=self._g_view(self._guild(f["uid"]),uid,now)))
             elif f["requester"]!=uid:requests.append(info)
             else:outgoing.append(info)
         visit=None
         if p["visit"]:
             try:
                 fr=self._friend(uid,p["visit"]);fp=json.loads(fr["data"])
-                visit=dict(alias=fr["alias"],rev=fr["rev"],plots=[self._plotview(fp["plots"].get(str(i)),now) for i in range(fp["slots"])],protected=self._protected(fr["uid"],fp,r["alias"],p,now),dog=fp["dog"])
+                visit=dict(alias=fr["alias"],nickname=fp.get("nickname",""),rev=fr["rev"],plots=[self._plotview(fp["plots"].get(str(i)),now) for i in range(fp["slots"])],protected=self._protected(fr["uid"],fp,r["alias"],p,now),dog=fp["dog"])
             except ValueError:pass
         ranking={}
         for field in ("xp","stolen","victim"):
@@ -210,6 +215,12 @@ class FriendFarm:
             self.conn.execute("INSERT INTO ff_reminder(uid,origin,enabled) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET origin=excluded.origin, enabled=excluded.enabled",(uid,cid,int(data["enabled"])))
         elif op=="rank":
             need(type(data.get("enabled")) is bool,"无效设置");p["rank"]=data["enabled"]
+        elif op=="nickname":
+            name=data.get("nickname")
+            need(isinstance(name,str) and len(name)<=16,"昵称最多16个字符")
+            name=" ".join(name.split())
+            need(all(c==" " or unicodedata.category(c)[0] in {"L","M","N"} for c in name),"昵称仅限文字、数字和空格")
+            p["nickname"]=name;message="好友可见昵称已保存（公开榜仍匿名）"
         elif op=="friend":
             target=self.conn.execute("SELECT uid FROM ff_player WHERE invite=?",(str(data.get("code",""))[:32],)).fetchone()
             need(target is not None and target[0]!=uid,"邀请码无效")
@@ -288,7 +299,8 @@ class FriendFarm:
             need(g is None,"已加入公会")
             target=self.conn.execute("SELECT * FROM ff_guild WHERE code=?",(str(data.get("code",""))[:32],)).fetchone()
             need(target is not None and self.conn.execute("SELECT count(*) FROM ff_guild_member WHERE gid=?",(target["id"],)).fetchone()[0]<20,"公会不存在或满员")
-            self.conn.execute("INSERT INTO ff_guild_member VALUES(?,?)",(uid,target["id"]));return
+            self.conn.execute("INSERT INTO ff_guild_member VALUES(?,?)",(uid,target["id"]))
+            self.conn.execute("UPDATE ff_guild SET rev=rev+1 WHERE id=?",(target["id"],));return
         if op=="guild_steal":
             fr=self._friend(uid,data.get("alias"));target=self._guild(fr["uid"])
             need(target and (not g or target["id"]!=g["id"]) and type(data.get("target_rev")) is int and target["rev"]==data.get("target_rev"),"无效公会或状态变化")
@@ -330,6 +342,8 @@ class FriendFarm:
         self._g_save(g,x)
     def tick(self,now):
         d=self._day(now)
+        # Large receipt histories are pruned hourly, not on each 5-second world tick.
+        if self._last_cleanup is not None and 0<=now-self._last_cleanup<3600:return
         self.conn.execute("DELETE FROM ff_steal WHERE day<?",(d-2,))
         self.conn.execute("DELETE FROM ff_help WHERE day<?",(d-2,))
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='wc_matches'").fetchone():
@@ -337,6 +351,7 @@ class FriendFarm:
             self.conn.execute("DELETE FROM ff_reward WHERE source LIKE 'chess:%' AND NOT EXISTS(SELECT 1 FROM wc_matches m WHERE m.id=CAST(substr(ff_reward.source,7) AS INTEGER))")
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='game_rooms'").fetchone():
             self.conn.execute("DELETE FROM ff_reward WHERE source LIKE 'cards:%' AND NOT EXISTS(SELECT 1 FROM game_rooms r WHERE r.id=substr(ff_reward.source,7))")
+        self._last_cleanup=now
     def reminder_candidates(self,now):
         return self.conn.execute("SELECT r.uid,r.origin FROM ff_reminder r JOIN ff_player p ON p.uid=r.uid WHERE r.enabled=1 AND r.last<=? AND EXISTS(SELECT 1 FROM json_each(p.data,'$.plots') j WHERE json_extract(j.value,'$.ready')<=? AND json_extract(j.value,'$.notified')=0) ORDER BY r.last LIMIT 20",(now-3600,now)).fetchall()
     def defer_reminder(self,uid,now):

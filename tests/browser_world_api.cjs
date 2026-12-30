@@ -86,12 +86,22 @@ function signed(uid,startParam) {
     s=await a.act(a.p.getByRole('button',{name:'种白菜'}).first());assert.equal(s.own.plots[0].crop,'cabbage');
     const code=s.own.invite;
     await b.open('friendfarm');await b.act(b.p.getByRole('button',{name:'创建我的农场'}));
+    await b.p.locator('input[placeholder="好友可见昵称（可留空）"]').fill("田园好友");
+    s=await b.act(b.p.getByRole('button',{name:'保存昵称'}));assert.equal(s.own.nickname,"田园好友");
     await b.p.locator('input[placeholder="好友邀请码"]').fill(code);
     s=await b.act(b.p.locator('input[placeholder="好友邀请码"]+button'));assert(s.own);
     await a.p.locator('#world-refresh').click();await a.p.getByRole('button',{name:/接受 农友/}).waitFor();
-    s=await a.act(a.p.getByRole('button',{name:/接受 农友/}));assert.equal(s.friends.length,1);
+    s=await a.act(a.p.getByRole('button',{name:/接受 农友/}));assert.equal(s.friends.length,1);assert.equal(s.friends[0].nickname,"田园好友");
+    await b.p.locator('#world-refresh').click();await b.p.getByRole('button',{name:'访问',exact:true}).waitFor();
+    s=await b.act(b.p.getByRole('button',{name:'访问',exact:true}));assert(s.visit.plots[0].crop==='cabbage');
+    s=await b.act(b.p.getByRole('button',{name:'帮施肥',exact:true}));assert.equal(s.visit.plots[0].fert,1);
+    await a.p.locator('#world-refresh').click();await a.p.getByText(/浇水.*虫害.*已偷/).first().waitFor();
+    assert.equal(await a.p.getByRole('navigation',{name:'农场快捷导航'}).getByRole('button').count()>=7,true);
+    assert.equal(await a.p.locator('progress.ff-grow').count()>=1,true);
+    await a.p.getByRole('navigation',{name:'农场快捷导航'}).getByRole('button',{name:'🤝 好友'}).click();
+    await a.p.waitForFunction(()=>{const e=[...document.querySelectorAll('.ff-panel h3')].find(x=>x.textContent==='好友与脚印');if(!e)return false;const r=e.getBoundingClientRect();return r.top>=0&&r.top<innerHeight;});
     await a.snap('friendfarm');
     assert.deepEqual(errors,[]);
-    console.log('Six visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet, valid plot/raid/vote/terraform/island actions, no page errors/mobile overflow.');
+    console.log('Six visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet/friendfarm, valid plot/raid/vote/terraform/island, nickname and mutual farm help actions, no page errors/mobile overflow.');
   } finally {if(browser)await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1});

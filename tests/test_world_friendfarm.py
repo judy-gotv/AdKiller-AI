@@ -19,6 +19,16 @@ class FriendFarmTest(unittest.TestCase):
     def visit(self,u,target):return self.a(u,"visit",alias=self.v(target)["own"]["alias"])["visit"]
     def steal(self,u,t,slot=0,op="steal",**kw):
         v=self.visit(u,t);return self.a(u,op,slot=slot,id=v["plots"][slot]["id"],target_rev=v["rev"],**kw)
+    def test_friend_nickname_only_shared_with_accepted_friends(self):
+        self.a(1,"nickname",nickname="田园小白菜")
+        self.a(1,"rank",enabled=True)
+        self.friend(1,2)
+        self.assertEqual(self.v(2)["friends"][0]["nickname"],"田园小白菜")
+        self.assertNotIn("田园小白菜",str(self.v(3)))
+        self.assertNotIn("nickname",self.v(3)["ranking"]["level"][0])
+        with self.assertRaises(ValueError):self.a(1,"nickname",nickname="@spam.example")
+        self.a(1,"nickname",nickname="")
+        self.assertEqual(self.v(2)["friends"][0]["nickname"],"")
     def test_offline_time_and_revision(self):
         plot=self.plant(1);self.assertEqual(plot["ready"]-self.now,600)
         with self.assertRaises(ValueError):self.a(1,"harvest",slot=0,id=plot["id"])
