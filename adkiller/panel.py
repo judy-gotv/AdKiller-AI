@@ -164,6 +164,7 @@ def build_start_dashboard(
                 )
             ]
         )
+    buttons.append([InlineKeyboardButton("🗑 关闭面板", callback_data="nav:close")])
     return text, InlineKeyboardMarkup(buttons)
 
 
@@ -503,7 +504,7 @@ def build_rate_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inline
     return text, InlineKeyboardMarkup(rows)
 
 
-def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, InlineKeyboardMarkup]:
+def build_panel_view(engine: GuardEngine, gs: GroupSettings, *, private: bool = False) -> tuple[str, InlineKeyboardMarkup]:
     m = engine.storage.get_today_metrics(gs.chat_id)
     trusted = engine.storage.trusted_count(gs.chat_id)
     now = time.time()
@@ -713,6 +714,9 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inlin
             ],
         ]
     )
+    if private:
+        keyboard = InlineKeyboardMarkup([*keyboard.inline_keyboard[:-1],
+            [InlineKeyboardButton("⬅️ 返回机器人主菜单", callback_data="nav:private")], keyboard.inline_keyboard[-1]])
     return text, keyboard
 
 
@@ -955,6 +959,20 @@ async def cmd_claim(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await msg.reply_text(feedback)
 
 
+def build_private_member_menu(user_id: int, *, workbench: bool = True):
+    text = (f"🛡 {__app_name_cn__}\n你的用户 ID：{user_id}\n"
+            "可用 /mystatus 查看自己的处罚状态，或用 /appeal 申请复核。")
+    rows = [[InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")]] if workbench else []
+    rows.append([InlineKeyboardButton("🗑 关闭面板", callback_data="nav:close")])
+    return text, InlineKeyboardMarkup(rows)
+
+
+def build_private_home(engine, user_id, *, bot_username="", workbench=True):
+    if engine.is_owner(user_id):
+        return build_start_dashboard(engine, user_id, bot_username=bot_username)
+    return build_private_member_menu(user_id, workbench=workbench)
+
+
 async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Private /start: full dashboard for owners; minimal 2-line neutral reply (rate-limited) for others."""
     engine: GuardEngine = context.application.bot_data["engine"]
@@ -998,14 +1016,8 @@ async def cmd_start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if not engine.is_owner(user.id):
         if not engine.allow_dm_reply(user.id):
             return
-        await msg.reply_text(
-            f"🛡 {__app_name_cn__}\n"
-            f"你的用户 ID：{user.id}\n"
-            "可用 /mystatus 查看自己的处罚状态，或用 /appeal 申请复核。",
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🛡 我的处罚与申诉", callback_data="wb:mine")]]
-            ) if context.application.bot_data.get("workbench") else None,
-        )
+        text, markup = build_private_member_menu(user.id, workbench=bool(context.application.bot_data.get("workbench")))
+        await msg.reply_text(text, reply_markup=markup)
         return
 
     engine.clear_owner_input_state(user.id)
@@ -1961,6 +1973,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     user = query.from_user
     data = query.data
 
+    if data in {"nav:private", "nav:close"}:
+        chat = getattr(query.message, "chat", None)
+        if not chat or chat.type != ChatType.PRIVATE or chat.id != user.id or getattr(user,"is_bot",False):
+            await query.answer("请在本人机器人私聊操作。", show_alert=True)
+            return
+        engine.clear_owner_input_state(user.id)
+        engine.clear_admin_input_state(chat.id, user.id)
+        if data == "nav:close":
+            try:
+                deleted = await query.message.delete()
+            except TelegramError:
+                deleted = False
+            await query.answer("面板已关闭" if deleted else "无法删除面板，请手动删除。", show_alert=not deleted)
+            return
+        text, markup = build_private_home(engine, user.id, bot_username=getattr(context.bot,"username","") or "",
+            workbench=bool(context.application.bot_data.get("workbench")))
+        await query.answer("已返回主菜单")
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except TelegramError:
+            pass
+        return
+
     if data.startswith("deploy:"):
         chat = getattr(query.message, "chat", None)
         if not chat or chat.type != ChatType.PRIVATE or chat.id != user.id or not engine.is_owner(user.id):
@@ -2681,7 +2716,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if action in ("providers_day", "providers_week"):
             try:
                 await context.bot.send_message(user.id, f"群 {gs.chat_title or cid}\n" +
-                    engine.ai_usage.provider_report(cid,days=7 if action=="providers_week" else 1))
+                    engine.ai_usage.provider_report(cid,days=7 if action=="providers_week" else 1),
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ 返回 AI 安全与预算",callback_data=f"cfg:budget_menu:{cid}")]]))
             except TelegramError:
                 await query.answer("请先私聊机器人 /start",show_alert=True)
                 return
@@ -2698,8 +2734,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     rows.append([InlineKeyboardButton(f"查看原消息 #{r['mid']}",url=f"https://t.me/c/{str(cid)[4:]}/{r['mid']}")])
             if not records:
                 lines.append("暂无记录")
+            rows.append([InlineKeyboardButton("⬅️ 返回 AI 安全与预算",callback_data=f"cfg:budget_menu:{cid}")])
             try:
-                await context.bot.send_message(user.id,"\n".join(lines),reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+                await context.bot.send_message(user.id,"\n".join(lines),reply_markup=InlineKeyboardMarkup(rows))
             except TelegramError:
                 await query.answer("请先私聊机器人 /start",show_alert=True)
                 return
@@ -3138,7 +3175,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     elif action == "reprobe":
         await query.answer("正在重新探测主模型多模态能力，请稍候...")
         report = await engine.llm.probe_capabilities(chat_id=cid)
-        text, markup = build_panel_view(engine, gs)
+        text, markup = build_panel_view(engine, gs, private=bool(panel_chat and panel_chat.type==ChatType.PRIVATE and panel_chat.id==user.id))
         try:
             await query.edit_message_text(text, reply_markup=markup)
         except TelegramError:
@@ -3155,7 +3192,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     await query.answer(toast)
-    text, markup = build_panel_view(engine, gs)
+    text, markup = build_panel_view(engine, gs, private=bool(panel_chat and panel_chat.type==ChatType.PRIVATE and panel_chat.id==user.id))
     try:
         await query.edit_message_text(text, reply_markup=markup)
     except TelegramError:

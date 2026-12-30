@@ -304,6 +304,8 @@ class ShopPanel:
             buttons.append([b("返回商品列表", "products"), b("我的订单" if not s.admin else "商城订单", "orders")])
         if notice:
             text += f"\n\n{notice}"
+        if s.stage == "products":
+            buttons.append([b("⬅️ 返回群设置" if s.admin else "⬅️ 返回机器人主菜单","backcfg" if s.admin else "backhome")])
         buttons.append([b("关闭", "close")])
         return text[:4000], InlineKeyboardMarkup(buttons)
 
@@ -334,6 +336,15 @@ class ShopPanel:
             (query.from_user.id, msg.chat.id, msg.message_id) != (s.uid, s.uid, s.panel)):
             await query.answer("面板已失效，请重新打开。", show_alert=True)
             return
+        if action == "close":
+            self.sessions.pop(token,None)
+            try: deleted=await msg.delete()
+            except TelegramError: deleted=False
+            if not deleted:
+                try: await query.edit_message_text("已关闭商城面板。",reply_markup=None)
+                except TelegramError: pass
+            await query.answer("已关闭面板" if deleted else "已停止面板操作，消息未删除。")
+            return
         orders = s.stage in ("orders", "order", "reslot", "cancel")
         if not await self.allowed(bot, s, catalog=not (action == "orders" or orders and action != "products")):
             self.sessions.pop(token, None)
@@ -342,10 +353,15 @@ class ShopPanel:
         if self.sessions.get(token) is not s:
             await query.answer("面板已关闭。", show_alert=True)
             return
-        if action == "close":
-            self.sessions.pop(token, None)
-            await query.answer()
-            await query.edit_message_text("已关闭商城面板。", reply_markup=None)
+        if s.stage=="products" and (action=="backcfg" and s.admin or action=="backhome" and not s.admin):
+            from .panel import build_panel_view,build_private_home
+            self.sessions.pop(token,None)
+            if s.admin:
+                text,markup=build_panel_view(self.engine,self.engine.get_group_settings(s.group),private=True)
+            else:
+                text,markup=build_private_home(self.engine,s.uid,bot_username=getattr(bot,"username","") or "")
+            await query.answer("已返回上级菜单")
+            await query.edit_message_text(text,reply_markup=markup)
             return
         sku = self.store.sku(s.group, s.sku) if s.sku else None
         product = self.store.product(s.group, s.product) if s.product else None

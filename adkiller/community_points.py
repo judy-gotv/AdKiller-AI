@@ -173,6 +173,7 @@ class CommunityPoints:
             return
         action = parts[3]
         if action in ("home", "tasks", "task", "pending", "claim", "history"):
+            self.ext.cancel_input(query.message.chat.id,actor,cid)
             await query.answer()
             await self.ext._edit(query, *self.admin_view(cid, action, arg))
         elif action in ("on", "off"):

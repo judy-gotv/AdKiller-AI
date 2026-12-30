@@ -149,6 +149,7 @@ class Workbench:
             rows.append([_btn("待处理申诉", "appeals", cid, 0)])
         if review or appeal or config:
             rows.extend([[_btn("双人审批", "batches", cid)], [_btn("批量操作入口", "bulk", cid)]])
+        rows.append([InlineKeyboardButton("⬅️ 返回群设置", callback_data=f"cfg:open:{cid}")])
         return f"🛡 审核工作台 · {group.chat_title or cid}\n查看已授权模块；举报次数不会自动触发处罚。", _kb(rows)
 
     def build_reports(self, cid: int, offset: int):
@@ -780,6 +781,7 @@ async def _my_status_view(w, bot, uid):
                                                      callback_data=f"appeal:apply:{r['token']}")])
     text = "🛡 我的处罚与申诉\n" + ("\n".join(lines) if lines else "没有找到你在启用工作台群组的近期相关记录。")
     buttons.append([InlineKeyboardButton("刷新我的状态", callback_data="wb:mine")])
+    buttons.append([InlineKeyboardButton("⬅️ 返回机器人主菜单", callback_data="nav:private")])
     return text[:3950], _kb(buttons)
 
 

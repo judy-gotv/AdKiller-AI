@@ -272,6 +272,7 @@ class SampleActions:
             nav.append(InlineKeyboardButton("下一页",callback_data=f"sample:queue:{page+1}"))
         if nav: buttons.append(nav)
         buttons.append([InlineKeyboardButton("刷新队列",callback_data=f"sample:queue:{page}")])
+        buttons.append([InlineKeyboardButton("⬅️ 返回机器人主菜单",callback_data="nav:private")])
         return "\n".join(text),InlineKeyboardMarkup(buttons)
 
     async def authorized(self, bot, cid, requester):
@@ -513,6 +514,7 @@ class SampleActions:
         if len(rows)>PAGE_SIZE: nav.append(InlineKeyboardButton("下一页",callback_data=f"sample:history:{cid}:{days}:{page+1}"))
         if nav: buttons.append(nav)
         buttons.append([InlineKeyboardButton("刷新",callback_data=f"sample:history:{cid}:{days}:{page}")])
+        buttons.append([InlineKeyboardButton("⬅️ 返回样本查杀设置",callback_data=f"cfg:sample_menu:{cid}")])
         return "\n\n".join(text),InlineKeyboardMarkup(buttons)
 
     async def history_authorized(self, bot, cid, requester):
@@ -731,8 +733,14 @@ async def handle_sample_callback(update, context):
     if action=="queue":
         text,markup=s.queue_view(uid,int(pieces[2]))
         await q.answer("已打开样本队列")
-        # Leave other source-confirmation cards intact.
-        await q.message.reply_text(text,reply_markup=markup,disable_web_page_preview=True)
+        # In-place navigation on queue/dashboard; individual source-bound
+        # cards stay intact because their message IDs bind the confirmation.
+        old_text=getattr(q.message,"text","") or ""
+        if old_text.startswith(("🔬 样本确认队列","🛡 欢迎使用")):
+            try: await q.edit_message_text(text,reply_markup=markup,disable_web_page_preview=True)
+            except TelegramError: pass
+        else:
+            await q.message.reply_text(text,reply_markup=markup,disable_web_page_preview=True)
         return
     if action in ("task","cancel"):
         row=s._task(uid,int(pieces[2]))
@@ -766,4 +774,4 @@ async def handle_sample_callback(update, context):
         await q.edit_message_reply_markup(reply_markup=None)
     except TelegramError:
         pass
-    await q.message.reply_text(result, disable_web_page_preview=True)
+    await q.message.reply_text(result, disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("返回样本队列",callback_data="sample:queue:0")],[InlineKeyboardButton("返回主菜单",callback_data="nav:private")]]))

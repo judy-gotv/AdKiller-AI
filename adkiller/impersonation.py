@@ -358,6 +358,7 @@ def panel_view(engine, cid, notice=""):
         [_button("绑定本人并开启" if not route.enabled else "改绑本人并保持开启", "enable", cid)],
         [_button("关闭预警并清除绑定", "disable", cid)] if route.enabled else [],
         [_button("刷新记录", "menu", cid)],
+        [InlineKeyboardButton("⬅️ 返回群设置", callback_data=f"cfg:open:{cid}")],
     ]
     return "\n".join(lines), InlineKeyboardMarkup([r for r in buttons if r])
 

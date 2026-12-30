@@ -272,7 +272,7 @@ async def cmd_whyspam(update, context):
         if (not await engine.check_admin_perm(context.bot,cid,who.id,require_restrict=True,fresh=True)
             or not await module_allowed(engine,context.bot,cid,who.id,"review",require_restrict=True)):
             return
-        await context.bot.send_message(who.id,result)
+        await context.bot.send_message(who.id,result,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ 返回漏杀原因查询",callback_data=f"cfg:diagnosis_menu:{cid}")]]))
     except TelegramError:
         await msg.reply_text("无法发送私聊结果，请先私聊机器人 /start，再重试。")
     except sqlite3.Error:

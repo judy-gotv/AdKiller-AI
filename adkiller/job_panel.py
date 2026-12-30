@@ -345,6 +345,8 @@ def _view(jobs, shop, chat_id, action="home", offset=0, notice="", *, can_raffle
         if nav:
             rows.append(nav)
         rows.append([_button("↩️ 任务主页", "home", chat_id)])
+    if action == "home":
+        rows.append([InlineKeyboardButton("⬅️ 返回群设置", callback_data=f"cfg:open:{chat_id}")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 

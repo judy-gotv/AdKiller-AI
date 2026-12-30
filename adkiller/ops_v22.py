@@ -462,6 +462,11 @@ class OpsV22:
             return
         await query.answer()
 
+        if action in {"home","templates","cost","alerts","pilot"}:
+            for prompts in (self._prompts,self._extra_prompts):
+                pending=prompts.get(uid)
+                if pending and pending[0]==cid:
+                    prompts.pop(uid,None)
         if action == "home":
             text, rows = self.home(cid, uid)
         elif action in {"alerts","alertack","alertnotify"} and len(args)==2:

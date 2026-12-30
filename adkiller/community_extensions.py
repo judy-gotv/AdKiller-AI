@@ -314,6 +314,7 @@ class CommunityExtensions:
         if preview:
             # Keep labels/positions identical without authorizing state-changing actions on a preview.
             buttons = [[_button(b.text, "ce:previewonly") for b in row] for row in buttons]
+            buttons.append([_button("关闭预览，返回原设置", "ce:previewclose")])
         kwargs = dict(chat_id=target, message_thread_id=thread, reply_markup=_markup(buttons) if buttons else None)
         if values["welcome"] or preview:
             photo = values["welcome_photo"] or self._palette_cover(values["welcome_palette"])
@@ -435,6 +436,7 @@ class CommunityExtensions:
                 rows.append([_button(f"{label} · {'开' if values[feature] else '关'}", f"{prefix}:{feature}:0")])
             points = self.points.store.settings(chat)
             rows.append([_button(f"{POINTS_TITLE} · {'开' if points['enabled'] else '关'}", f"ce:pa:{chat}:home")])
+            rows.append([_button("⬅️ 返回群设置", f"ce:back:{chat}")])
             return text, _markup(rows)
         text = f"{FEATURES[page]} · {'已开启' if values[page] else '已关闭'}"
         if not live:
@@ -591,6 +593,12 @@ class CommunityExtensions:
             thread, sent.message_id, time.monotonic() + 900, row,
         )
         await query.answer("请回复 Bot 发出的输入提示。")
+
+    def cancel_input(self, origin, actor, target):
+        key=(origin,actor)
+        draft=self.pending.get(key)
+        if draft and draft.chat==target:
+            self.pending.pop(key,None)
 
     def _prune(self):
         now = time.monotonic()
@@ -894,6 +902,13 @@ class CommunityExtensions:
                 return
             await query.answer("管理面板已发到你的 Bot 私聊。", show_alert=True)
             return
+        if action in {"back", "admin", "f", "item", "attl", "attlog"}:
+            self.cancel_input(query.message.chat.id, actor, target)
+        if action == "back":
+            from .panel import build_panel_view
+            await query.answer("已返回群设置")
+            await self._edit(query,*build_panel_view(self.engine,self.engine.get_group_settings(target),private=True))
+            return
         if action == "admin":
             await query.answer()
             await self._edit(query, *self._admin_render(target))
@@ -1078,7 +1093,15 @@ class CommunityExtensions:
         if action == "previewonly":
             await query.answer("这是私聊预览；不会执行任何群操作。", show_alert=True)
             return
-        if action in ("admin", "preview", "pal", "in", "t", "f", "item", "ask", "rm",
+        if action == "previewclose":
+            if msg.chat.type != ChatType.PRIVATE or msg.chat.id != actor:
+                await query.answer("仅本人可关闭私聊预览。",show_alert=True)
+                return
+            try: deleted=await msg.delete()
+            except TelegramError: deleted=False
+            await query.answer("预览已关闭" if deleted else "无法删除预览，请手动删除。",show_alert=not deleted)
+            return
+        if action in ("admin", "back", "preview", "pal", "in", "t", "f", "item", "ask", "rm",
                        "attl", "attlog", "attask", "attoff"):
             await self._admin_callback(query, bot, parts)
             return

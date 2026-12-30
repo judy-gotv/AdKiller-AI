@@ -255,6 +255,8 @@ class CommunityPanel:
                 buttons.append([_button(draft, "返回活动列表", "home")])
             else:
                 buttons.append([_button(draft, "返回商品列表", "list")])
+        if draft.stage in {"home", "list"}:
+            buttons.append([_button(draft, "⬅️ 返回群设置", "backcfg")])
         buttons.append([_button(draft, "关闭面板", "close")])
         return (text + (f"\n\n{notice}" if notice else ""), InlineKeyboardMarkup(buttons))
 
@@ -293,6 +295,18 @@ class CommunityPanel:
         if draft.author != query.from_user.id:
             await query.answer("这是另一位管理员的面板。请打开自己的面板。", show_alert=True)
             return
+        if action == "close":
+            if draft.stage=="busy":
+                await query.answer("操作处理中，请稍后关闭。",show_alert=True)
+                return
+            self._discard(draft)
+            try: deleted=await msg.delete()
+            except TelegramError: deleted=False
+            if not deleted:
+                try: await query.edit_message_text("面板已关闭。",reply_markup=None)
+                except TelegramError: pass
+            await query.answer("已关闭面板" if deleted else "已停止面板操作，消息未删除。")
+            return
         if not await self.allowed(bot, draft.target, draft.author, draft.feature):
             self._discard(draft)
             await query.answer("功能已关闭或管理权限已变更。", show_alert=True)
@@ -305,10 +319,12 @@ class CommunityPanel:
             self._clear_prompt(draft)
             await self._publish(query, bot, draft)
             return
-        if action == "close":
+        if action == "backcfg" and draft.stage in {"home","list"}:
+            from .panel import build_panel_view
             self._discard(draft)
-            await query.answer()
-            await query.edit_message_text("面板已关闭。", reply_markup=None)
+            text, markup=build_panel_view(self.engine,self.engine.get_group_settings(draft.target),private=msg.chat.type=="private")
+            await query.answer("已返回群设置")
+            await query.edit_message_text(text,reply_markup=markup)
             return
         if action in fields and draft.stage == "edit":
             self._clear_prompt(draft)

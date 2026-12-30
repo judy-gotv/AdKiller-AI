@@ -351,7 +351,7 @@ async def show_appeals(update, context, token: str | None = None) -> None:
              and engine.is_group_allowed(r["chat_id"]) and store.enabled(r["chat_id"], "appeal")
              and r["state"] != "closed"]
     if not cases:
-        await msg.reply_text("未找到你最近可以申诉的封禁。")
+        await msg.reply_text("未找到你最近可以申诉的封禁。",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ 返回机器人主菜单",callback_data="nav:private")]]))
         return
     status = {"new": "尚未申请", "pending": "等待管理员处理", "allowed": "已批准解封", "denied": "维持封禁"}
     buttons = [
@@ -360,7 +360,8 @@ async def show_appeals(update, context, token: str | None = None) -> None:
     ]
     text = "\n".join(f"• {r['chat_title']}：{status[r['state']]}" +
                      (f"；{delivery_label(r)}" if r["state"] == "pending" else "") for r in cases)
-    await msg.reply_text(f"📝 封禁申诉\n{text}", reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+    buttons.append([InlineKeyboardButton("⬅️ 返回机器人主菜单",callback_data="nav:private")])
+    await msg.reply_text(f"📝 封禁申诉\n{text}", reply_markup=InlineKeyboardMarkup(buttons))
 
 
 async def live_admin(bot, cid: int, uid: int) -> bool:
@@ -512,7 +513,7 @@ async def handle_appeal_callback(update, context) -> None:
         finally:
             store.end_notify(token, delivery, int(time.time()))
         if delivery.ok:
-            await q.edit_message_text("✅ 申请已发送，等待本群管理员确认。")
+            await q.edit_message_text("✅ 申请已发送，等待本群管理员确认。",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ 返回机器人主菜单",callback_data="nav:private")]]))
         elif delivery.state == "failed":
             await q.message.reply_text("申请已保存，但暂时没能通知管理员。可稍后用 /appeal 重试。")
         else:
@@ -543,7 +544,7 @@ async def handle_appeal_callback(update, context) -> None:
         workbench.clear_penalty(case["chat_id"], case["user_id"], "ban")
     text = "✅ 已解封，成员可自行重新入群。" if status == "allowed" else "🚫 管理员已维持原封禁。"
     await q.answer("已处理")
-    await q.edit_message_text(text)
+    await q.edit_message_text(text,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ 返回申诉管理",callback_data=f"cfg:appeal_pending_0:{case['chat_id']}")]]))
     try:
         await context.bot.send_message(case["user_id"], f"「{case['chat_title']}」申诉结果：{text}")
     except TelegramError:

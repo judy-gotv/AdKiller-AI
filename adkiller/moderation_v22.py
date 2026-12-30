@@ -581,7 +581,8 @@ def _tier_receipts(engine, cid: int):
         if outcome != "legacy":
             lines.append(f"提醒 {states.get(warned, '未知')} / 原消息删除 {states.get(deleted, '未知')} / "
                          f"封禁或禁言 {states.get(punishment, '未知')}")
-    rows = [[InlineKeyboardButton("刷新", callback_data=f"mv22:{cid}:tier_receipts")]]
+    rows = [[InlineKeyboardButton("刷新", callback_data=f"mv22:{cid}:tier_receipts")],
+            [InlineKeyboardButton("⬅️ 返回审核与风控", callback_data=f"mv22:{cid}:home")]]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
@@ -596,6 +597,7 @@ def _samples(engine, cid: int, note: str = ""):
         [b("添加正常样本", "sample_ok"), b("添加广告样本", "sample_spam")],
         [b("运行比较", "sample_run"), b("删除样本", "sample_delete")],
         [b("刷新", "samples"), b("取消输入", "cancel")],
+        [b("⬅️ 返回审核与风控", "home")],
     ]
     lines = [
         "🧪 审核样本测试（不读取群历史，不执行处罚）",
@@ -644,7 +646,8 @@ def _text_records(engine, cid):
     text = "文本风险复核记录（近7天最新8条；不是处置结果）\n" + ("\n".join(
         str(row[0])[:260] for row in records) or "暂无")
     return text, InlineKeyboardMarkup([
-        [InlineKeyboardButton("刷新", callback_data=f"mv22:{cid}:text_records")]])
+        [InlineKeyboardButton("刷新", callback_data=f"mv22:{cid}:text_records")],
+        [InlineKeyboardButton("⬅️ 返回审核与风控", callback_data=f"mv22:{cid}:home")]])
 
 
 async def handle_start(update, context) -> bool:
@@ -679,7 +682,7 @@ async def handle_panel(update, context) -> None:
     store = engine.mod_v22
     private = q.message.chat.type == ChatType.PRIVATE
     if (
-        (not private and q.message.chat.id != cid)
+        ((private and q.message.chat.id != q.from_user.id) or (not private and q.message.chat.id != cid))
         or not await _authorized(engine, context.bot, cid, q.from_user,
             "config" if action in {"raid", "escalation", "high_risk_direct", "raid_clear", "raid_fields", "tiers", *TEXT_FLAGS} else "review")
     ):
@@ -703,6 +706,11 @@ async def handle_panel(update, context) -> None:
             pass
         return
     note = ""
+    if action in {"home", "samples"}:
+        key=(q.message.chat.id,q.from_user.id)
+        pending=store.pending.get(key)
+        if pending and pending[0]==cid:
+            store.pending.pop(key,None)
     if action == "text_records":
         text, keyboard = _text_records(engine, cid)
         try:
@@ -742,22 +750,25 @@ async def handle_panel(update, context) -> None:
         store.clear_raid(cid)
         note = "本轮群守护已结束。"
     elif action == "raid_fields":
-        prompt = await q.message.reply_text("回复「入群人数 统计秒数 持续分钟」，例如：8 60 15。仅响应发起者。")
+        prompt = await q.message.reply_text("回复「入群人数 统计秒数 持续分钟」，例如：8 60 15。仅响应发起者。", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("取消并返回",callback_data=f"mv22:{cid}:home")]]))
         _draft(store, q.from_user.id, q.message.chat.id, cid, action, getattr(prompt,"message_id",None))
         return
     elif action == "tiers":
-        prompt = await q.message.reply_text("回复「累计小时 禁言分钟 达到几次允许封禁」，例如：48 30 3。仅响应发起者。")
+        prompt = await q.message.reply_text("回复「累计小时 禁言分钟 达到几次允许封禁」，例如：48 30 3。仅响应发起者。", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("取消并返回",callback_data=f"mv22:{cid}:home")]]))
         _draft(store, q.from_user.id, q.message.chat.id, cid, action, getattr(prompt,"message_id",None))
         return
     elif action in {"sample_ok", "sample_spam", "sample_delete"}:
         prompt = ("发送样本编号（纯数字）。不会影响已经发生的历史处置。" if action == "sample_delete"
                   else f"发送已脱敏的文本（{MAX_SAMPLE_LEN} 字以内；运行测试才发给已配置的模型）。")
-        await q.message.reply_text(prompt)
+        await q.message.reply_text(prompt, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("取消并返回样本测试",callback_data=f"mv22:{cid}:cancel")]]))
         _draft(store, q.from_user.id, q.message.chat.id, cid, action)
         return
     elif action == "cancel":
-        store.pending.pop((q.message.chat.id, q.from_user.id), None)
-        note = "已取消输入。"
+        key=(q.message.chat.id,q.from_user.id)
+        pending=store.pending.get(key)
+        if pending and pending[0]==cid:
+            store.pending.pop(key,None)
+        note = "已取消本群输入。"
     elif action == "sample_run":
         text, keyboard = _samples(engine, cid, "正在测试，请稍等。")
         try:
