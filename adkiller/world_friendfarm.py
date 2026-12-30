@@ -214,7 +214,8 @@ class FriendFarm:
             target=self.conn.execute("SELECT uid FROM ff_player WHERE invite=?",(str(data.get("code",""))[:32],)).fetchone()
             need(target is not None and target[0]!=uid,"邀请码无效")
             need(all(self.conn.execute("SELECT count(*) FROM ff_friend WHERE a=? OR b=?",(x,x)).fetchone()[0]<100 for x in (uid,target[0])),"好友名额已满")
-            self.conn.execute("INSERT OR IGNORE INTO ff_friend(a,b,requester) VALUES(?,?,?)",(*pair(uid,target[0]),uid))
+            need(self.conn.execute("INSERT OR IGNORE INTO ff_friend(a,b,requester) VALUES(?,?,?)",(*pair(uid,target[0]),uid)).rowcount==1,"好友关系或申请已存在")
+            message="好友申请已保存，等待对方确认"
         elif op=="rotate_invite":
             self.conn.execute("UPDATE ff_player SET invite=? WHERE uid=?",(token(),uid))
         elif op in ("accept","reject"):
@@ -268,7 +269,7 @@ class FriendFarm:
             if item=="shield":p["shield"]=max(now,p["shield"])+86400
             else:p[item]=True
         elif op.startswith("guild_"):
-            self._guild_action(uid,p,r,op,data,now,d)
+            message=self._guild_action(uid,p,r,op,data,now,d) or message
         else:raise ValueError("未知农场操作")
         self._save(uid,p)
         return message
@@ -298,7 +299,7 @@ class FriendFarm:
             else:
                 n=self._stealable(plot);plot["stolen"]+=n;p["goods"]["rare"]+=n;p["stolen"]+=n;note=f"被偷 {n} 个灵果"
             x["notes"]=(x.get("notes",[])+[{"from":r["alias"],"text":note}])[-24:]
-            self._g_save(target,x);return
+            self._g_save(target,x);return ("被公会狗群拦住，最多扣5金币" if note=="狗群保护成功" else f"偷得 {n} 个公会灵果")
         need(g is not None and type(data.get("guild_rev")) is int and g["rev"]==data.get("guild_rev"),"公会状态已变化")
         x=json.loads(g["data"])
         if op=="guild_leave":
