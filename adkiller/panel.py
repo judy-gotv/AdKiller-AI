@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 import sqlite3
 import time
@@ -1598,7 +1599,28 @@ async def cmd_config(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     engine.mark_command_handled(msg.chat.id, msg.message_id)
     gs = engine.get_group_settings(msg.chat.id, msg.chat.title or "")
     text, markup = build_panel_view(engine, gs)
-    await msg.reply_text(text, reply_markup=markup)
+    # Clean only the exact authorized group command, not its replied-to
+    # message, linked-channel forwards, or commands with additional content.
+    match = re.fullmatch(r"/config(?:@([A-Za-z0-9_]{5,32}))?\s*", getattr(msg, "text", "") or "", re.IGNORECASE)
+    sender_chat = getattr(msg, "sender_chat", None)
+    cleanup = (
+        msg.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+        and match is not None
+        and not getattr(context, "args", None)
+        and not getattr(msg, "is_automatic_forward", False)
+        and (not sender_chat or sender_chat.id == msg.chat.id)
+        and (not match[1] or match[1].casefold() == (getattr(context.bot, "username", "") or "").casefold())
+    )
+    if not cleanup:
+        await msg.reply_text(text, reply_markup=markup)
+        return
+    # Do not leave a quoted reference to the command we're about to delete.
+    # Sending the panel must succeed before deleting anything.
+    await msg.reply_text(text, reply_markup=markup, do_quote=False)
+    try:
+        await context.bot.delete_message(chat_id=msg.chat.id, message_id=msg.message_id)
+    except TelegramError:
+        logger.warning("群管理面板已打开，但无法清理原 /config 指令；请检查机器人删消息权限。")
 
 
 async def cmd_antiraid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2556,11 +2578,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if action == "close":
         engine.clear_admin_input_state(panel_chat_id, user.id)
-        await query.answer("面板已关闭")
         try:
-            await query.message.delete()
+            deleted = await query.message.delete()
         except TelegramError:
-            pass
+            await query.answer("无法删除面板，请检查机器人删消息权限或手动删除。", show_alert=True)
+            return
+        if deleted is False:
+            await query.answer("未能删除面板，请手动删除。", show_alert=True)
+            return
+        await query.answer("面板已关闭")
         return
 
     if action.startswith("imp_"):
