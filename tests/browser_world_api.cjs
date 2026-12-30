@@ -1,4 +1,4 @@
-/* Actual HTTP + all five world renderers; synthetic signed Telegram identities. */
+/* Actual HTTP + all six world renderers; synthetic signed Telegram identities. */
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const crypto=require('node:crypto');
@@ -41,23 +41,23 @@ function signed(uid,startParam) {
         }
         await r.fulfill({status:resp.status,headers,body:bytes});
       });
-      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=4')+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=5')+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
       if(directKind){
         await p.locator(`.${directKind}-world`).waitFor({timeout:12000});
         assert.equal(record.last.kind,directKind);return {p};
       }
       await p.locator('[data-world-kind="farm"]').waitFor({timeout:12000});
-      assert.equal(await p.locator('#world-list button[data-world-kind]').count(),5);
+      assert.equal(await p.locator('#world-list button[data-world-kind]').count(),6);
       const open=async kind=>{await p.locator(`[data-world-kind="${kind}"]`).click();await p.locator(`.${kind}-world`).waitFor();await p.locator('#world-content[aria-busy="false"]').waitFor();assert.equal(record.last.kind,kind);return record.last.state;};
       const act=async locator=>{record.action=null;await locator.click();await p.waitForFunction(()=>document.querySelector('#world-content')?.getAttribute('aria-busy')==='false');for(let i=0;!record.action&&i<50;i++)await new Promise(r=>setTimeout(r,50));assert.equal(record.action?.ok,true,JSON.stringify(record.action));return record.action.state;};
       const back=async()=>{await p.locator('#world-back').click();await p.locator('[data-world-kind="farm"]').waitFor();};
       const snap=async kind=>{assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);if(process.env.SCREENSHOT_PREFIX)await p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-'+kind+'.png',fullPage:true});};
       return {p,record,open,act,back,snap};
     }
-    for(const kind of ['farm','beast','chess','planet','island']){
+    for(const kind of ['farm','beast','chess','planet','island','friendfarm']){
       const linked=await client(3,CID,false,kind);await linked.p.close();
     }
-    console.log('All five signed direct world links open the intended visual world.');
+    console.log('All six signed direct world links open the intended visual world.');
     const a=await client(1,CID);const b=await client(2,OTHER,true);
     if(process.env.SCREENSHOT_PREFIX)await a.p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-lobby.png',fullPage:true});
     await a.open('farm');let s=await a.act(a.p.getByRole('button',{name:'加入农场队'}));assert.equal(s.role,'farm');
@@ -81,7 +81,17 @@ function signed(uid,startParam) {
     await a.back();await b.back();
     await a.open('island');s=await a.act(a.p.getByRole('button',{name:'加入 晨辉盟'}));assert.equal(s.own.faction,'sun');
     const old=s.own.inventory.grain;s=await a.act(a.p.getByRole('button',{name:/采集 风粮/}));assert(s.own.inventory.grain>old);await a.snap('island');
+    await a.back();
+    await a.open('friendfarm');s=await a.act(a.p.getByRole('button',{name:'创建我的农场'}));assert.equal(s.own.plots.length,6);
+    s=await a.act(a.p.getByRole('button',{name:'种白菜'}).first());assert.equal(s.own.plots[0].crop,'cabbage');
+    const code=s.own.invite;
+    await b.open('friendfarm');await b.act(b.p.getByRole('button',{name:'创建我的农场'}));
+    await b.p.locator('input[placeholder="好友邀请码"]').fill(code);
+    s=await b.act(b.p.locator('input[placeholder="好友邀请码"]+button'));assert(s.own);
+    await a.p.locator('#world-refresh').click();await a.p.getByRole('button',{name:/接受 农友/}).waitFor();
+    s=await a.act(a.p.getByRole('button',{name:/接受 农友/}));assert.equal(s.friends.length,1);
+    await a.snap('friendfarm');
     assert.deepEqual(errors,[]);
-    console.log('Five visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet, valid plot/raid/vote/terraform/island actions, no page errors/mobile overflow.');
+    console.log('Six visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet, valid plot/raid/vote/terraform/island actions, no page errors/mobile overflow.');
   } finally {if(browser)await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1});

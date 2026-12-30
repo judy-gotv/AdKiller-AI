@@ -28,7 +28,7 @@ ROOM_RULES = {
     "tractor": "双副牌升级 · 四人搭档",
 }
 ICONS = dict(zip(KINDS, ("♠️", "🀄", "🀄", "♥️", "♣️", "♦️")))
-WORLD_ICONS = dict(zip(WORLD_KINDS, ("🌾", "🧧", "♟️", "🪐", "☁️")))
+WORLD_ICONS = dict(zip(WORLD_KINDS, ("🌾", "🧧", "♟️", "🪐", "☁️", "🥬")))
 WORLD_TTL = 86400
 PENDING_TTL = 90
 
@@ -166,6 +166,8 @@ class GameInvites:
             s=w._latest();t=w._totals()
             stage="等待开启赛季" if s is None else f"第{s['id']}赛季"+("已结束" if s["closed_at"] is not None else "进行中")
             return f"{stage} · 大气 {t['atmosphere']} / 海洋 {t['ocean']} / 森林 {t['forest']} 个区域"
+        if kind=="friendfarm":
+            return f"好友种植互助 · {w.conn.execute('SELECT count(*) FROM ff_player').fetchone()[0]} 位农友"
         from .world_island import world_day
         _,routes=w._landscape(world_day(now))
         return f"探索贸易开放 · 今日通航 {sum(r['open'] for r in routes)}/{len(routes)} 条"

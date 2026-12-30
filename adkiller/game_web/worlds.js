@@ -8,6 +8,7 @@ window.AdkillerWorlds = Object.create(null);
     beast: ["全服打年兽", "🧧", "限时活动", "各群伙伴轮流上场，贴春联、放虚拟鞭炮，共享年兽血条。"],
     chess: ["万人投票象棋 · 家乡战", "象", "城市对弈", "自选城市、点击棋盘投票，同城伙伴决定每一步棋。"],
     planet: ["星球改造计划", "🪐", "赛季共建", "从荒星出发，合作建造大气、海洋与森林，接力留下世界进度。"],
+    friendfarm: ["好友农场", "🥬", "好友田园", "种菜、互助、偷菜与公会。"],
     island: ["浮岛天空世界", "☁", "航线经营", "岛屿漂移、航线每天变化，在天空探索、贸易与争夺虚拟区域。"],
   };
   const hasKind = id => typeof id === "string" && Object.prototype.hasOwnProperty.call(kinds,id);
@@ -159,7 +160,7 @@ window.AdkillerWorlds = Object.create(null);
     uncertain=false;blocked=false;lastStateKey="";
     $("world-content").replaceChildren();
     $("lobby-info").textContent=available.size
-      ? "已开放 "+available.size+" / 5 个世界 · 进度由本机器人内的玩家共享"
+      ? "已开放 "+available.size+" / 6 个世界 · 进度由本机器人内的玩家共享"
       : "本群还没有开启游戏，请联系管理员。";
     const list=$("world-list");list.replaceChildren();
     for(const [id,local] of Object.entries(kinds)){
@@ -323,7 +324,7 @@ window.AdkillerWorlds = Object.create(null);
     $("telegram-sdk").addEventListener("load",initialize);
     initialize();
   }
-  // Deferred script order is important: all five game files execute after this
+  // Deferred script order is important: all six game files execute after this
   // registry is initialized, before DOMContentLoaded starts network requests.
   document.addEventListener("DOMContentLoaded",start,{once:true});
 })();

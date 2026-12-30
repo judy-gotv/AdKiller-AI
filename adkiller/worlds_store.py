@@ -23,6 +23,7 @@ WORLD_KINDS = {
     "chess": ("家乡象棋战", "自选城市、合法象棋、全城投票、城市荣誉"),
     "planet": ("星球改造计划", "全服协作、分区改造、气候海洋森林、多季接力"),
     "island": ("浮岛天空世界", "漂移地图、动态航线、运输贸易、虚拟岛屿争夺"),
+    "friendfarm": ("好友农场", "田园种植、好友偷菜、互助、公会与天气"),
 }
 WORLD_GLOBAL_ACTION = re.compile(r"[A-Za-z0-9_]{1,40}\Z")
 
@@ -39,12 +40,13 @@ class WorldStore:
         from .world_chess import ChessWorld
         from .world_planet import PlanetWorld
         from .world_island import IslandWorld
+        from .world_friendfarm import FriendFarm
         self.conn = conn
         conn.executescript("""CREATE TABLE IF NOT EXISTS world_group_settings(
             chat_id INTEGER NOT NULL, feature TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),
             PRIMARY KEY(chat_id,feature));""")
         self.worlds = {"farm":FarmWorld(conn), "beast":BeastWorld(conn),
-                       "chess":ChessWorld(conn), "planet":PlanetWorld(conn), "island":IslandWorld(conn)}
+                       "chess":ChessWorld(conn), "planet":PlanetWorld(conn), "island":IslandWorld(conn), "friendfarm":FriendFarm(conn)}
 
     def settings(self, cid):
         on = {r[0] for r in self.conn.execute("SELECT feature FROM world_group_settings WHERE chat_id=? AND enabled=1", (cid,))}
@@ -61,11 +63,11 @@ class WorldStore:
         with self.conn:
             return self.worlds[kind].view(uid, now)
 
-    def action(self, kind, uid, payload, now):
+    def action(self, kind, uid, payload, now, cid=None):
         if not isinstance(payload, dict) or not 1<=len(payload)<=16:
             raise ValueError("无效世界游戏操作")
         with self.conn:
-            notice=self.worlds[kind].action(uid,payload,now)
+            notice=self.worlds[kind].action(uid,payload,now,cid=cid) if kind=="friendfarm" else self.worlds[kind].action(uid,payload,now)
             state=self.worlds[kind].view(uid,now)
             return state,str(notice or "操作成功")[:180]
 
@@ -171,7 +173,7 @@ class WorldService:
             response["kind"]=kind
             now=time.time()
             if op=="world_action":
-                response["state"],response["notice"]=self.store.action(kind,uid,data.get("action"),now)
+                response["state"],response["notice"]=self.store.action(kind,uid,data.get("action"),now,cid=cid)
             else:
                 response["state"]=self.store.view(kind,uid,now)
         return response
@@ -181,8 +183,31 @@ class WorldService:
         if ops is not None and ops.store.mode("worlds") in {"public","pilot"}:
             self.store.tick(now)
 
+    async def farm_reminders(self, now):
+        import asyncio
+        farm=self.store.worlds["friendfarm"]
+        for row in farm.reminder_candidates(now):
+            uid,cid=row["uid"],row["origin"]
+            if not self.mode_active(cid,"friendfarm"):
+                farm.defer_reminder(uid,now)
+                continue
+            try:
+                if not await self.games.current_member(cid,uid,fresh=True):
+                    farm.defer_reminder(uid,now)
+                    continue
+                current=farm.conn.execute("SELECT origin,enabled,last FROM ff_reminder WHERE uid=?",(uid,)).fetchone()
+                if not current or not current["enabled"] or current["origin"]!=cid or current["last"]>now-3600 or not self.mode_active(cid,"friendfarm"):
+                    continue
+                with farm.conn:
+                    n=farm.claim_reminder(uid,now)
+                if n:
+                    async with asyncio.timeout(4):
+                        await self.games.bot.send_message(uid,f"🌱 好友农场：{n} 格作物已成熟！回原群 /worlds friendfarm 收获。")
+            except Exception:
+                logger.warning("Friend farm reminder unavailable")
+
     def invite_url(self,cid,kind=None,*,private=False):
         return self.games.invites.link(cid,f"worlds_{-cid}"+(f"_{kind}" if kind in WORLD_KINDS else ""),private=private)
 
     def url(self,cid,kind=None):
-        return self.games.web_url+f"worlds/?chat={cid}&ui=4"+(f"&kind={kind}" if kind in WORLD_KINDS else "")
+        return self.games.web_url+f"worlds/?chat={cid}&ui=5"+(f"&kind={kind}" if kind in WORLD_KINDS else "")

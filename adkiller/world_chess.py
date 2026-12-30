@@ -162,6 +162,7 @@ class ChessWorld:
     def __init__(self, conn):
         self.conn = conn
         conn.executescript("""
+        CREATE TABLE IF NOT EXISTS ff_chess_vote(uid INTEGER NOT NULL,match_id INTEGER NOT NULL,city TEXT NOT NULL,PRIMARY KEY(uid,match_id));
         CREATE TABLE IF NOT EXISTS wc_config(
             id INTEGER PRIMARY KEY CHECK(id=1), season INTEGER NOT NULL,
             round_no INTEGER NOT NULL, seconds INTEGER NOT NULL,
@@ -391,6 +392,7 @@ class ChessWorld:
             """INSERT INTO wc_tallies VALUES(?,?,?,?,1)
                ON CONFLICT(match_id,ply,src,dst) DO UPDATE SET votes=votes+1""",
             (mid, ply, src, dst))
+        self.conn.execute("INSERT OR IGNORE INTO ff_chess_vote VALUES(?,?,?)",(uid,mid,city))
         return "投票已保存，可在截止前改票；每人只计最后一票"
 
     def admin_view(self, now: float) -> dict:

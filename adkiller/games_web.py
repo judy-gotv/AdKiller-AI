@@ -115,6 +115,7 @@ class GameService:
         from .game_invites import GameInvites
         self.invites=GameInvites(self)
         self.invite_worker=None
+        self.farm_worker=None
 
     @property
     def ready(self):
@@ -202,7 +203,7 @@ class GameService:
         return True
 
     def url(self,cid,rid=None):
-        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"4",**({"room":rid} if rid else {})})
+        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"5",**({"room":rid} if rid else {})})
 
     def invite_url(self,cid,rid=None,*,private=False):
         return self.invites.link(cid,"games_"+str(-cid)+(("_"+rid) if rid else ""),private=private)
@@ -392,6 +393,7 @@ class GameService:
             self.worker=asyncio.create_task(self.run_worker())
             await self.invites.detect_main_app()
             self.invite_worker=asyncio.create_task(self.invites.run())
+            self.farm_worker=asyncio.create_task(self.run_farm_worker())
             logger.info("棋牌 Mini App 本地服务已启动；需独立配置 HTTPS 反代与群组开关")
             from .ops_alerts import recover
             recover(self.engine,0,"game_server")
@@ -403,6 +405,10 @@ class GameService:
             except Exception:pass
 
     async def stop(self):
+        if self.farm_worker:
+            self.farm_worker.cancel()
+            await asyncio.gather(self.farm_worker,return_exceptions=True)
+            self.farm_worker=None
         if self.invite_worker:
             self.invite_worker.cancel()
             await asyncio.gather(self.invite_worker,return_exceptions=True)
@@ -434,6 +440,14 @@ class GameService:
                 except Exception:
                     self.store.cancel(r,now,"托管规则异常，对局中止，未计战绩")
                     logger.error("Games timeout transition failed")
+
+    async def run_farm_worker(self):
+        while True:
+            try:
+                await self.worlds.farm_reminders(time.time())
+            except Exception:
+                logger.warning("Farm reminder iteration failed")
+            await asyncio.sleep(60)
 
     async def run_worker(self):
         last=0

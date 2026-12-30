@@ -67,6 +67,7 @@ GLOBAL = {
     "shop_windows", "shop_skus", "shop_bundle_items", "shop_pickup_slots", "shop_order_events",
     "group_migrations", "group_migration_archive",
     # Installation-wide world state keyed by player/season, not Telegram group.
+    "ff_config", "ff_player", "ff_friend", "ff_guild", "ff_guild_member", "ff_reward", "ff_chess_vote", "ff_steal", "ff_help", "ff_reminder",
     "wf_world", "wf_player", "wf_plot", "wf_kitchen",
     "beast_world_config", "beast_world_event", "beast_world_players", "beast_world_queue", "beast_world_history", "beast_world_festival_used",
     "wc_config", "wc_members", "wc_matches", "wc_votes", "wc_positions", "wc_tallies",

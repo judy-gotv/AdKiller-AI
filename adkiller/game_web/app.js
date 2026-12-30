@@ -440,10 +440,10 @@
     // start_param to the intended world/room, keeping initData in the fragment.
     // The server, not this routing hint, verifies membership and signature.
     const startParam=new URLSearchParams(initData).get("start_param")||"";
-    const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island))?$/.exec(startParam);
+    const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm))?$/.exec(startParam);
     if(world){
       const target=new URL("worlds/",location.href);
-      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","4");
+      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","5");
       if(world[2])target.searchParams.set("kind",world[2]);
       const fragment=new URLSearchParams(String(location.hash||"").replace(/^#/,""));
       fragment.set("tgWebAppData",initData);target.hash=fragment.toString();

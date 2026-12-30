@@ -100,7 +100,7 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runner.cleanup)
         base=f'http://127.0.0.1:{runner.addresses[0][1]}/games/'
         async with ClientSession() as c:
-            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=4',await r.text())
+            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=5',await r.text())
             for k in WORLD_KINDS:
                 for ext in ('js','css'):
                     async with c.get(base+f'worlds/world_{k}.{ext}?v=3') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
@@ -108,10 +108,10 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
             for signature,expect in [('',401),(signed(8),400),(signed(1),200)]:
                 async with c.post(base+'api',json={'op':'world_lobby','chat_id':str(A)},headers={'X-Telegram-Init-Data':signature,'Origin':'https://game.example'}) as r:
                     self.assertEqual(r.status,expect);body=await r.json()
-                    if expect==200:self.assertEqual(len(body['kinds']),5)
+                    if expect==200:self.assertEqual(len(body['kinds']),6)
         msg=NS(chat=Chat(1,'private'),reply_text=AsyncMock());self.ctx.args=['worlds_'+str(-A)]
         await worlds_start(NS(message=msg,effective_user=User(1,'P',False)),self.ctx)
-        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=4')
+        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=5')
 
     async def test_schema_group_scope_and_existing_game_storage(self):
         self.enable(A,*WORLD_KINDS)
