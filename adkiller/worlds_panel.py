@@ -13,7 +13,7 @@ from .module_roles import module_allowed, live_member
 from .worlds_store import WORLD_KINDS
 
 PATTERN=r"^worlds:(?:home|enable|disable|on|off|admin|ask|confirm|invites|direct):-[1-9][0-9]{0,18}(?::[A-Za-z0-9_]{1,40}){0,2}$"
-START=re.compile(r"worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm))?\Z")
+START=re.compile(r"worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?\Z")
 
 
 def btn(label,op,cid,*args):
@@ -148,7 +148,7 @@ async def cmd_worlds(update,context):
         queued=s.games.invites.queue_world(cid,kind or "all",user.id,getattr(msg,"message_thread_id",None),time.time())
         if queued:return
         # Repeated commands still offer a usable bounded link without reposting
-        # the six live status cards.
+        # the live status cards.
     link=s.invite_url(cid,kind)
     if not link:await msg.reply_text("暂时无法生成私聊入口，请稍后重试");return
     label=WORLD_KINDS[kind][0] if kind else "大型联机世界"

@@ -24,6 +24,8 @@ WORLD_KINDS = {
     "planet": ("星球改造计划", "全服协作、分区改造、气候海洋森林、多季接力"),
     "island": ("浮岛天空世界", "漂移地图、动态航线、运输贸易、虚拟岛屿争夺"),
     "friendfarm": ("好友农场", "田园种植、好友偷菜、互助、公会与天气"),
+    "parking": ("同年回忆-抢车位", "好友空位、离线停车收益、贴条与车辆升级"),
+    "charging": ("抢充电桩", "好友充电桩、离线充电奖励、拔枪罚款与电动车升级"),
 }
 WORLD_GLOBAL_ACTION = re.compile(r"[A-Za-z0-9_]{1,40}\Z")
 
@@ -41,12 +43,14 @@ class WorldStore:
         from .world_planet import PlanetWorld
         from .world_island import IslandWorld
         from .world_friendfarm import FriendFarm
+        from .world_parking import ParkingWorld
+        from .world_charging import ChargingWorld
         self.conn = conn
         conn.executescript("""CREATE TABLE IF NOT EXISTS world_group_settings(
             chat_id INTEGER NOT NULL, feature TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),
             PRIMARY KEY(chat_id,feature));""")
         self.worlds = {"farm":FarmWorld(conn), "beast":BeastWorld(conn),
-                       "chess":ChessWorld(conn), "planet":PlanetWorld(conn), "island":IslandWorld(conn), "friendfarm":FriendFarm(conn)}
+                       "chess":ChessWorld(conn), "planet":PlanetWorld(conn), "island":IslandWorld(conn), "friendfarm":FriendFarm(conn), "parking":ParkingWorld(conn), "charging":ChargingWorld(conn)}
 
     def settings(self, cid):
         on = {r[0] for r in self.conn.execute("SELECT feature FROM world_group_settings WHERE chat_id=? AND enabled=1", (cid,))}

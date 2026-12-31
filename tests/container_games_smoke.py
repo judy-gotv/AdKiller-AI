@@ -89,7 +89,7 @@ async def main():
                 for asset in ("worlds/","worlds/worlds.js","worlds/worlds.css",*(f"worlds/world_{k}.{e}" for k in WORLD_KINDS for e in ("js","css"))):
                     async with client.get(base+asset) as response:
                         assert response.status==200 and len(await response.read())>100,asset
-                assert len((await op(1,"world_lobby"))["kinds"])==6
+                assert len((await op(1,"world_lobby"))["kinds"])==8
                 async def world_action(kind,action,uid=1):
                     return (await op(uid,"world_action",kind=kind,action=action))["state"]
                 async def view(kind,uid=1):return (await op(uid,"world_view",kind=kind))["state"]
@@ -106,7 +106,9 @@ async def main():
                 i=await world_action("island",{"type":"gather","revision":i["revision"]});assert i["own"]["inventory"]["grain"]>initial
                 f=await world_action("friendfarm",{"type":"join","revision":0}); assert len(f["own"]["plots"])==6
                 f=await world_action("friendfarm",{"type":"plant","revision":f["revision"],"slot":0,"crop":"cabbage"}); assert f["own"]["plots"][0]["crop"]=="cabbage"
-                print("Offline six worlds: real shared state and all static assets OK",flush=True)
+                p=await world_action("parking",{"type":"join","revision":0}); assert p["own"]["spaces"]==3
+                c=await world_action("charging",{"type":"join","revision":0}); assert c["own"]["spaces"]==3 and c["cars"][0]["name"]=="老头乐"
+                print("Offline eight worlds: real shared state and all static assets OK",flush=True)
                 assert db.conn.execute("PRAGMA quick_check").fetchone()[0]=="ok"
         finally:
             await svc.stop()

@@ -108,7 +108,7 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
             for signature,expect in [('',401),(signed(8),400),(signed(1),200)]:
                 async with c.post(base+'api',json={'op':'world_lobby','chat_id':str(A)},headers={'X-Telegram-Init-Data':signature,'Origin':'https://game.example'}) as r:
                     self.assertEqual(r.status,expect);body=await r.json()
-                    if expect==200:self.assertEqual(len(body['kinds']),6)
+                    if expect==200:self.assertEqual(len(body['kinds']),8)
         msg=NS(chat=Chat(1,'private'),reply_text=AsyncMock());self.ctx.args=['worlds_'+str(-A)]
         await worlds_start(NS(message=msg,effective_user=User(1,'P',False)),self.ctx)
         self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=5')

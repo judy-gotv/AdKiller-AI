@@ -6,7 +6,7 @@ import subprocess
 import unittest
 
 WEB = Path(__file__).resolve().parents[1] / "adkiller" / "game_web"
-KINDS = ("farm", "beast", "chess", "planet", "island", "friendfarm")
+KINDS = ("farm", "beast", "chess", "planet", "island", "friendfarm", "parking", "charging")
 
 
 class Document(HTMLParser):

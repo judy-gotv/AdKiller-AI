@@ -1,4 +1,4 @@
-/* Actual HTTP + all six world renderers; synthetic signed Telegram identities. */
+/* Actual HTTP + all eight world renderers; synthetic signed Telegram identities. */
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const crypto=require('node:crypto');
@@ -47,17 +47,17 @@ function signed(uid,startParam) {
         assert.equal(record.last.kind,directKind);return {p};
       }
       await p.locator('[data-world-kind="farm"]').waitFor({timeout:12000});
-      assert.equal(await p.locator('#world-list button[data-world-kind]').count(),6);
+      assert.equal(await p.locator('#world-list button[data-world-kind]').count(),8);
       const open=async kind=>{await p.locator(`[data-world-kind="${kind}"]`).click();await p.locator(`.${kind}-world`).waitFor();await p.locator('#world-content[aria-busy="false"]').waitFor();assert.equal(record.last.kind,kind);return record.last.state;};
       const act=async locator=>{record.action=null;await locator.click();await p.waitForFunction(()=>document.querySelector('#world-content')?.getAttribute('aria-busy')==='false');for(let i=0;!record.action&&i<50;i++)await new Promise(r=>setTimeout(r,50));assert.equal(record.action?.ok,true,JSON.stringify(record.action));return record.action.state;};
       const back=async()=>{await p.locator('#world-back').click();await p.locator('[data-world-kind="farm"]').waitFor();};
       const snap=async kind=>{assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);if(process.env.SCREENSHOT_PREFIX)await p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-'+kind+'.png',fullPage:true});};
       return {p,record,open,act,back,snap};
     }
-    for(const kind of ['farm','beast','chess','planet','island','friendfarm']){
+    for(const kind of ['farm','beast','chess','planet','island','friendfarm','parking','charging']){
       const linked=await client(3,CID,false,kind);await linked.p.close();
     }
-    console.log('All six signed direct world links open the intended visual world.');
+    console.log('All eight signed direct world links open the intended visual world.');
     const a=await client(1,CID);const b=await client(2,OTHER,true);
     if(process.env.SCREENSHOT_PREFIX)await a.p.screenshot({path:process.env.SCREENSHOT_PREFIX+'-lobby.png',fullPage:true});
     await a.open('farm');let s=await a.act(a.p.getByRole('button',{name:'加入农场队'}));assert.equal(s.role,'farm');
@@ -108,7 +108,37 @@ function signed(uid,startParam) {
     await a.p.getByRole('navigation',{name:'农场快捷导航'}).getByRole('button',{name:'🤝 好友'}).click();
     await a.p.waitForFunction(()=>{const e=[...document.querySelectorAll('.ff-panel h3')].find(x=>x.textContent.includes('好友与脚印'));if(!e)return false;const r=e.getBoundingClientRect();return r.top>=0&&r.top<innerHeight;});
     await a.snap('friendfarm');
+    await a.back();await b.back();
+    await a.open("parking");s=await a.act(a.p.getByRole("button",{name:"创建我的车库"}));assert.equal(s.own.slots.length,3);
+    const pkcode=s.own.code;
+    await b.open("parking");await b.act(b.p.getByRole("button",{name:"创建我的车库"}));
+    await b.p.getByRole("textbox",{name:"对方停车邀请码"}).fill(pkcode);
+    await b.act(b.p.getByRole("button",{name:"发送好友申请"}));
+    await a.p.locator("#world-refresh").click();await a.p.getByRole("button",{name:/接受 车友/}).waitFor();
+    s=await a.act(a.p.getByRole("button",{name:/接受 车友/}));assert.equal(s.friends.length,1);
+    await b.p.locator("#world-refresh").click();await b.p.getByRole("button",{name:/访问 车友/}).waitFor();
+    s=await b.act(b.p.getByRole("button",{name:/访问 车友/}));assert.equal(s.visit.slots.length,3);
+    s=await b.act(b.p.getByRole("button",{name:"停车到 1 号位"}));assert.equal(s.own.parking.slot,0);
+    await b.snap("parking-visit");
+    await a.p.locator("#world-refresh").click();await a.p.getByRole("button",{name:/贴条罚款/}).waitFor();
+    await a.snap("parking");
+    s=await a.act(a.p.getByRole("button",{name:/贴条罚款/}));assert.equal(s.own.slots[0].occupied,false);
+    await a.back();await b.back();
+    await a.open("charging");s=await a.act(a.p.getByRole("button",{name:"创建我的充电站"}));assert.equal(s.own.slots.length,3);assert.equal(s.cars[0].name,"老头乐");
+    const chcode=s.own.code;assert.notEqual(chcode,pkcode);assert.equal(s.friends.length,0);
+    await b.open("charging");await b.act(b.p.getByRole("button",{name:"创建我的充电站"}));
+    await b.p.getByRole("textbox",{name:"对方充电邀请码"}).fill(chcode);
+    await b.act(b.p.getByRole("button",{name:"发送好友申请"}));
+    await a.p.locator("#world-refresh").click();await a.p.getByRole("button",{name:/接受 车友/}).waitFor();
+    s=await a.act(a.p.getByRole("button",{name:/接受 车友/}));assert.equal(s.friends.length,1);
+    await b.p.locator("#world-refresh").click();await b.p.getByRole("button",{name:/访问 车友/}).waitFor();
+    s=await b.act(b.p.getByRole("button",{name:/访问 车友/}));assert.equal(s.visit.slots.length,3);
+    s=await b.act(b.p.getByRole("button",{name:"充电到 1 号桩"}));assert.equal(s.own.parking.slot,0);assert.equal(s.max_seconds,21600);
+    await b.snap("charging-visit");
+    await a.p.locator("#world-refresh").click();await a.p.getByRole("button",{name:/拔枪罚款/}).waitFor();
+    await a.snap("charging");
+    s=await a.act(a.p.getByRole("button",{name:/拔枪罚款/}));assert.equal(s.own.slots[0].occupied,false);
     assert.deepEqual(errors,[]);
-    console.log('Six visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet/friendfarm, valid plot/raid/vote/terraform/island, nickname and mutual farm help actions, no page errors/mobile overflow.');
+    console.log('Eight visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet/friendfarm, valid plot/raid/vote/terraform/island, nickname and mutual farm help actions, independent real parking and charging invitations and owner tickets, no page errors/mobile overflow.');
   } finally {if(browser)await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1});

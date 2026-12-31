@@ -9,6 +9,8 @@ window.AdkillerWorlds = Object.create(null);
     chess: ["万人投票象棋 · 家乡战", "象", "城市对弈", "自选城市、点击棋盘投票，同城伙伴决定每一步棋。"],
     planet: ["星球改造计划", "🪐", "赛季共建", "从荒星出发，合作建造大气、海洋与森林，接力留下世界进度。"],
     friendfarm: ["好友农场", "🥬", "好友田园", "种菜、互助、偷菜与公会。"],
+    parking: ["同年回忆-抢车位", "🚙", "好友停车", "好友空位、离线停车收益、贴条与车辆升级。"],
+    charging: ["抢充电桩", "⚡", "新能源好友", "抢占好友充电桩，领取充电奖励，拔枪罚款与升级电动车。"],
     island: ["浮岛天空世界", "☁", "航线经营", "岛屿漂移、航线每天变化，在天空探索、贸易与争夺虚拟区域。"],
   };
   const hasKind = id => typeof id === "string" && Object.prototype.hasOwnProperty.call(kinds,id);
@@ -160,7 +162,7 @@ window.AdkillerWorlds = Object.create(null);
     uncertain=false;blocked=false;lastStateKey="";
     $("world-content").replaceChildren();
     $("lobby-info").textContent=available.size
-      ? "已开放 "+available.size+" / 6 个世界 · 进度由本机器人内的玩家共享"
+      ? "已开放 "+available.size+" / "+Object.keys(kinds).length+" 个世界 · 进度由本机器人内的玩家共享"
       : "本群还没有开启游戏，请联系管理员。";
     const list=$("world-list");list.replaceChildren();
     for(const [id,local] of Object.entries(kinds)){
@@ -324,7 +326,7 @@ window.AdkillerWorlds = Object.create(null);
     $("telegram-sdk").addEventListener("load",initialize);
     initialize();
   }
-  // Deferred script order is important: all six game files execute after this
+  // Deferred script order is important: all game files execute after this
   // registry is initialized, before DOMContentLoaded starts network requests.
   document.addEventListener("DOMContentLoaded",start,{once:true});
 })();
