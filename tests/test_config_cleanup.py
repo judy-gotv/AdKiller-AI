@@ -17,7 +17,7 @@ class ConfigCleanupTest(unittest.IsolatedAsyncioTestCase):
                        check_message_admin_perm=AsyncMock(return_value=True),
                        check_admin_perm=AsyncMock(return_value=True),
                        mark_command_handled=Mock(),get_group_settings=Mock(),
-                       clear_admin_input_state=Mock())
+                       clear_admin_input_state=Mock(), pending_admin_input={})
         self.bot=NS(username="Shendunju_bot",delete_message=AsyncMock(return_value=True))
         self.ctx=NS(application=NS(bot_data={"engine":self.engine}),bot=self.bot,args=[])
         self.render=patch("adkiller.panel.build_panel_view",return_value=("真实管理面板",None))
