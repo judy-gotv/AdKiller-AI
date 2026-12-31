@@ -34,7 +34,7 @@ def panel_view(engine,cid,notice=""):
         f"• Mini App 服务：{'本地服务已启动（仍需有效 HTTPS 反代）' if service.ready else (service.error or '未配置 HTTPS 服务')}",
         f"• 出牌倒计时：{seconds}秒，超时自动托管",
         f"• 活跃房间：{n} / 12",
-        "启用大厅及游戏后，群成员发送 /games。启用房间邀请卡后，新建房自动发到原群，状态同步更新。",
+        "棋牌默认全部开放，群成员发送 /games 即可；管理员可单独关闭。启用房间邀请卡后，新建房才自动发到原群，状态同步更新。",
         "关闭大厅/游戏只暂停该功能，未完成房间会在时限后结束；不影响广告查杀。"
     ]
     if notice:lines.append(notice)

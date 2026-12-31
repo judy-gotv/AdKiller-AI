@@ -29,7 +29,7 @@ def panel_view(service,cid,owner,notice=""):
     lines=["🌏 大型联机世界 · 可视化游戏", "同一机器人下、准入群之间共享全服世界。所有玩法独立免费、无下注与现金兑换。",
            f"本群大厅：{'开启' if on else '关闭'}",f"全局试点：{'准入' if service.pilot(cid) else '未准入或暂停'}",
            f"Mini App 服务：{'已启动（需 HTTPS 反代）' if service.games.ready and service.assets_ready() else '未配置、资源缺失或未启动'}",
-           "成员在本群发送 /worlds；启用活动邀请卡后，可按世界直达。关闭本群开关只停止本群入口，其他群和共享赛季不重置。"]
+           "联机世界默认全部开放，成员在本群发送 /worlds；启用活动邀请卡后，可按世界直达。关闭本群开关只停止本群入口，其他群和共享赛季不重置。"]
     if not service.pilot(cid):lines.append("主人：返回群设置 → 模板、自检与试点 → 功能试点与本群暂停 → 大型联机世界。")
     if notice:lines.append(notice)
     rows=[[btn("关闭本群世界大厅" if on else "开启本群世界大厅","disable" if on else "enable",cid)]]
