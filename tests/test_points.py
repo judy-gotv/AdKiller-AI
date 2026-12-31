@@ -53,6 +53,77 @@ class PointsStoreTests(unittest.TestCase):
             self.assertEqual(after.checkin(A,USER,self.now+86400)[0],"disabled")
             self.assertEqual(after.balance(A,USER),18)
 
+    def test_random_range_inclusive_and_actual_ledger_no_reroll(self):
+        s = self.store
+        s.set(A, "enabled", True)
+        s.set(A, "daily", 9)
+        s.set_random(A, 1, 10)
+        self.assertEqual(s.settings(A)["daily"], 9)
+        with patch("adkiller.points_store.secrets.randbelow", side_effect=[0,9]) as draw:
+            self.assertEqual(s.checkin(A, USER, self.now)[:3], ("awarded",1,1))
+            self.assertEqual(s.checkin(A, USER, self.now)[:3], ("duplicate",0,1))
+            self.assertEqual(s.checkin(A, USER+1, self.now)[:3], ("awarded",10,10))
+            self.assertEqual(draw.call_count,2)
+            draw.assert_called_with(10)
+        for low, high in ((0,10),(10,1),(1,101),(True,10),(1,2.5)):
+            with self.assertRaises(ValueError):
+                s.set_random(A,low,high)
+        self.assertEqual(s.settings(A)["random_max"],10)
+        s.set_random(A,7,7)
+        self.assertEqual(s.checkin(A,USER+2,self.now)[:3],("awarded",7,7))
+        self.assertEqual(s.checkin(A,USER,self.now)[:3],("duplicate",0,1))
+        with sqlite3.connect(self.path) as reopened:
+            reopened.row_factory = sqlite3.Row
+            other = PointsStore(reopened)
+            self.assertEqual(other.settings(A)["reward_mode"],"random")
+            self.assertEqual(other.history(A,USER)[0]["amount"],1)
+            self.assertEqual(other.checkin(A,USER,self.now+60)[:3],("awarded",7,8))
+            other.set(A,"daily",9)
+            self.assertEqual(other.settings(A)["reward_mode"],"fixed")
+            self.assertEqual(other.checkin(A,USER,self.now+86400+60)[:3],("awarded",9,17))
+            self.assertEqual(other.settings(B)["reward_mode"],"fixed")
+
+    def test_random_concurrent_checkin_only_draws_once(self):
+        self.store.set(A,"enabled",True)
+        self.store.set_random(A,1,10)
+        def run(_):
+            conn = sqlite3.connect(self.path,timeout=5)
+            conn.row_factory = sqlite3.Row
+            try:
+                return PointsStore(conn).checkin(A,USER,self.now)
+            finally:
+                conn.close()
+        with patch("adkiller.points_store.secrets.randbelow", return_value=6) as draw:
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                results = list(pool.map(run,range(12)))
+            self.assertEqual(draw.call_count,1)
+        self.assertEqual(sum(row[0]=="awarded" for row in results),1)
+        self.assertEqual(self.store.balance(A,USER),7)
+        self.assertEqual(len(self.store.history(A,USER)),1)
+
+    def test_upgrade_old_points_settings_retains_existing_fixed_reward_and_ledger(self):
+        self.store.set(A,"enabled",True)
+        self.store.set(A,"daily",17)
+        self.store.set(A,"zone",0)
+        self.store.checkin(A,USER,self.now)
+        # Exact old schema, including existing stored settings and ledger.
+        self.conn.executescript("""
+        ALTER TABLE ce_points_settings RENAME TO new_settings;
+        CREATE TABLE ce_points_settings(
+          chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
+          daily INTEGER NOT NULL DEFAULT 5 CHECK(daily BETWEEN 1 AND 100),
+          zone INTEGER NOT NULL DEFAULT 480 CHECK(zone BETWEEN -720 AND 840)
+        );
+        INSERT INTO ce_points_settings SELECT chat_id,enabled,daily,zone FROM new_settings;
+        DROP TABLE new_settings;
+        """)
+        migrated = PointsStore(self.conn)
+        self.assertEqual(migrated.settings(A), dict(enabled=True,daily=17,zone=0,
+                         reward_mode="fixed",random_min=1,random_max=10))
+        self.assertEqual(migrated.checkin(A,USER,self.now)[:3],("duplicate",0,17))
+        self.assertEqual(migrated.checkin(A,USER+1,self.now)[:3],("awarded",17,17))
+        self.assertEqual(self.conn.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+
     def test_time_zone_change_no_double_earning_in_same_new_local_day(self):
         s = self.store
         s.set(A,"enabled",True)
@@ -246,6 +317,40 @@ class PointsHandlerTests(unittest.IsolatedAsyncioTestCase):
         matched,_=await self.input("points_daily","99",actor=self.user)
         self.assertFalse(matched)
         self.assertEqual(self.store.settings(A)["daily"],7)
+
+    async def test_random_admin_input_member_display_and_actual_award(self):
+        await self.click(self.dm,self.admin,f"ce:pa:{A}:on")
+        q = await self.click(self.dm,self.admin,f"ce:pa:{A}:home")
+        self.assertIn("固定 +5",q.edit_message_text.await_args.args[0])
+        buttons = q.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertTrue(any(b.callback_data==f"ce:in:{A}:points_random:0" for row in buttons for b in row))
+        for invalid in ("0-10","10-1","1-101","1.5-10","1-10-20","foo"):
+            matched,msg = await self.input("points_random",invalid)
+            self.assertTrue(matched)
+            self.assertIn("未能保存",msg.reply_text.await_args.args[0])
+            self.assertEqual(self.store.settings(A)["reward_mode"],"fixed")
+        matched,msg = await self.input("points_random","1 - 10")
+        self.assertTrue(matched)
+        self.assertIn("已保存：随机 1～10",msg.reply_text.await_args.args[0])
+        self.assertIn("随机 +1～10",msg.reply_text.await_args.args[0])
+        q=await self.click(self.chat,self.user,"ce:pm:home")
+        self.assertIn("随机 +1～10",q.edit_message_text.await_args.args[0])
+        with patch("adkiller.points_store.secrets.randbelow",return_value=7) as draw:
+            q=await self.click(self.chat,self.user,"ce:pm:sign")
+            self.assertIn("+8 分",q.answer.await_args.args[0])
+            q=await self.click(self.chat,self.user,"ce:pm:sign")
+            self.assertIn("不重复",q.answer.await_args.args[0])
+            self.assertEqual(draw.call_count,1)
+        self.assertEqual(self.store.balance(A,USER),8)
+        q=await self.click(self.chat,self.user,"ce:pm:history")
+        self.assertIn("+8 分",q.answer.await_args.args[0])
+        self.assertFalse((await self.input("points_random","1-100",actor=self.user))[0])
+        self.assertEqual(self.store.settings(A)["random_max"],10)
+        matched,msg=await self.input("points_daily","4")
+        self.assertTrue(matched)
+        self.assertIn("固定 4",msg.reply_text.await_args.args[0])
+        self.assertEqual(self.store.settings(A)["reward_mode"],"fixed")
+        self.assertEqual(self.store.balance(A,USER),8)
 
     async def test_task_approval_rechecks_membership_and_admin_deduped(self):
         await self.click(self.dm,self.admin,f"ce:pa:{A}:on")

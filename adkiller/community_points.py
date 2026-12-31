@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -12,6 +13,12 @@ from .points_store import PointsStore, parse_zone, zone_label
 TITLE = "🎖 签到与贡献积分"
 LABELS = {"pending": "待审核", "approved": "已通过", "rejected": "未通过"}
 PAGE = 6
+
+
+def reward_label(settings):
+    if settings["reward_mode"] == "random":
+        return f"随机 +{settings['random_min']}～{settings['random_max']} 分"
+    return f"固定 +{settings['daily']} 分"
 
 
 def _button(text, data):
@@ -66,7 +73,14 @@ class CommunityPoints:
             if not amount.isascii() or not amount.isdigit() or len(amount) > 3 or not 1 <= int(amount) <= 100:
                 raise ValueError("签到积分需为 1–100 的整数。")
             self.store.set(cid, "daily", int(amount))
-            return f"✅ 每日签到奖励已保存：{int(amount)} 分。"
+            return f"✅ 每日签到奖励已保存：固定 {int(amount)} 分。"
+        if draft.field == "points_random":
+            match = re.fullmatch(r"([0-9]{1,3})[ \t]*[-–—~～至][ \t]*([0-9]{1,3})", raw.strip())
+            if not match:
+                raise ValueError("请输入随机积分范围，例如 1-10（1–100 的整数）。")
+            low, high = map(int, match.groups())
+            self.store.set_random(cid, low, high)
+            return f"✅ 每日签到奖励已保存：随机 {low}～{high} 分（含上下限）。"
         if draft.field == "points_zone":
             zone = parse_zone(raw)
             self.store.set(cid, "zone", zone)
@@ -91,7 +105,7 @@ class CommunityPoints:
             text = (
                 f"{TITLE}管理 · {'开启' if values['enabled'] else '关闭'}\n"
                 f"实际状态：{'运行中' if self.enabled(cid) else '未开放'}\n"
-                f"每日签到：+{values['daily']} 分 · UTC{zone_label(values['zone'])}\n"
+                f"每日签到：{reward_label(values)} · UTC{zone_label(values['zone'])}\n"
                 f"待审核贡献：{self.store.pending_count(cid)} 项\n"
                 "积分仅为社区荣誉；不兑换商品、现金或抽奖机会。\n"
                 "不根据聊天次数计分；贡献须由其他有权限的管理员人工核实、批准。\n"
@@ -100,7 +114,8 @@ class CommunityPoints:
             )
             rows = [
                 [_button("关闭（保留记录）" if values["enabled"] else "开启", f"{prefix}:{'off' if values['enabled'] else 'on'}")],
-                [_button("设置每日签到分值", f"ce:in:{cid}:points_daily:0"), _button("设置时区", f"ce:in:{cid}:points_zone:0")],
+                [_button("设置固定积分", f"ce:in:{cid}:points_daily:0"), _button("设置随机积分", f"ce:in:{cid}:points_random:0")],
+                [_button("设置时区", f"ce:in:{cid}:points_zone:0")],
                 [_button("新增贡献任务", f"ce:in:{cid}:points_task:0"), _button("管理开放任务", f"{prefix}:tasks:0")],
                 [_button("待审核申请", f"{prefix}:pending:0"), _button("最近积分流水", f"{prefix}:history")],
                 [_button("返回群运营管理", f"ce:admin:{cid}")],
@@ -230,7 +245,7 @@ class CommunityPoints:
         if page == "home":
             settings = self.store.settings(cid)
             return (
-                f"{TITLE}\n每日签到 +{settings['daily']} 分 · UTC{zone_label(settings['zone'])}\n"
+                f"{TITLE}\n每日签到：{reward_label(settings)} · UTC{zone_label(settings['zone'])}\n"
                 "完成贡献任务后申请，由管理员核实批准，不能通过反复聊天赚取积分。\n"
                 "积分仅供社区荣誉，不可兑换或下注。成员界面的个人积分、申请和流水仅在本人弹窗显示；管理员可审核和查看近期流水。\n"
                 "排行榜默认不参加，自愿加入后仅在群成员主动查看时展示随机昵称及总分，可撤回。",

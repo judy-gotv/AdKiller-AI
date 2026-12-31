@@ -7,7 +7,8 @@ import re
 import secrets
 import sqlite3
 
-DEFAULTS = {"enabled": False, "daily": 5, "zone": 480}
+DEFAULTS = {"enabled": False, "daily": 5, "zone": 480, "reward_mode": "fixed",
+            "random_min": 1, "random_max": 10}
 MAX_ACTIVE_TASKS = 40
 MAX_PENDING_GROUP = 1000
 MAX_PENDING_USER = 5
@@ -44,7 +45,10 @@ class PointsStore:
         CREATE TABLE IF NOT EXISTS ce_points_settings(
             chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
             daily INTEGER NOT NULL DEFAULT 5 CHECK(daily BETWEEN 1 AND 100),
-            zone INTEGER NOT NULL DEFAULT 480 CHECK(zone BETWEEN -720 AND 840)
+            zone INTEGER NOT NULL DEFAULT 480 CHECK(zone BETWEEN -720 AND 840),
+            reward_mode TEXT NOT NULL DEFAULT 'fixed' CHECK(reward_mode IN ('fixed','random')),
+            random_min INTEGER NOT NULL DEFAULT 1 CHECK(random_min BETWEEN 1 AND 100),
+            random_max INTEGER NOT NULL DEFAULT 10 CHECK(random_max BETWEEN 1 AND 100 AND random_max >= random_min)
         );
         CREATE TABLE IF NOT EXISTS ce_points_ledger(
             id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
@@ -76,9 +80,31 @@ class PointsStore:
         );
         """)
 
+        # Existing databases keep their fixed reward, zone, enablement and ledger.
+        # Serialize additive migrations across connections.
+        columns = {r[1] for r in self.conn.execute("PRAGMA table_info(ce_points_settings)")}
+        additions = {
+            "reward_mode": "TEXT NOT NULL DEFAULT 'fixed' CHECK(reward_mode IN ('fixed','random'))",
+            "random_min": "INTEGER NOT NULL DEFAULT 1 CHECK(random_min BETWEEN 1 AND 100)",
+            "random_max": "INTEGER NOT NULL DEFAULT 10 CHECK(random_max BETWEEN 1 AND 100 AND random_max >= random_min)",
+        }
+        if not additions.keys() <= columns:
+            with self.conn:
+                self.conn.execute("BEGIN IMMEDIATE")
+                columns = {r[1] for r in self.conn.execute("PRAGMA table_info(ce_points_settings)")}
+                for name, definition in additions.items():
+                    if name not in columns:
+                        self.conn.execute(f"ALTER TABLE ce_points_settings ADD COLUMN {name} {definition}")
+
     def settings(self, chat: int) -> dict:
-        r = self.conn.execute("SELECT enabled,daily,zone FROM ce_points_settings WHERE chat_id=?", (chat,)).fetchone()
-        return dict(enabled=bool(r[0]), daily=r[1], zone=r[2]) if r else dict(DEFAULTS)
+        r = self.conn.execute(
+            "SELECT enabled,daily,zone,reward_mode,random_min,random_max FROM ce_points_settings WHERE chat_id=?",
+            (chat,),
+        ).fetchone()
+        if not r:
+            return dict(DEFAULTS)
+        return dict(enabled=bool(r[0]), daily=r[1], zone=r[2], reward_mode=r[3],
+                    random_min=r[4], random_max=r[5])
 
     def set(self, chat: int, key: str, value) -> None:
         if key == "enabled":
@@ -94,7 +120,22 @@ class PointsStore:
             raise ValueError("无效设置。")
         with self.conn:
             self.conn.execute("INSERT OR IGNORE INTO ce_points_settings(chat_id) VALUES(?)", (chat,))
-            self.conn.execute(f"UPDATE ce_points_settings SET {key}=? WHERE chat_id=?", (value, chat))
+            if key == "daily":
+                self.conn.execute(
+                    "UPDATE ce_points_settings SET daily=?,reward_mode='fixed' WHERE chat_id=?", (value, chat)
+                )
+            else:
+                self.conn.execute(f"UPDATE ce_points_settings SET {key}=? WHERE chat_id=?", (value, chat))
+
+    def set_random(self, chat: int, low: int, high: int) -> None:
+        if type(low) is not int or type(high) is not int or not 1 <= low <= high <= 100:
+            raise ValueError("随机签到范围需为 1–100 的整数，且最小值不大于最大值。")
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO ce_points_settings(chat_id) VALUES(?)", (chat,))
+            self.conn.execute(
+                "UPDATE ce_points_settings SET reward_mode='random',random_min=?,random_max=? WHERE chat_id=?",
+                (low, high, chat),
+            )
 
     def balance(self, chat: int, user: int) -> int:
         return int(self.conn.execute(
@@ -119,6 +160,9 @@ class PointsStore:
             if already:
                 return "duplicate", 0, balance, day
             award = settings["daily"]
+            if settings["reward_mode"] == "random":
+                low, high = settings["random_min"], settings["random_max"]
+                award = low + secrets.randbelow(high - low + 1)
             self.conn.execute(
                 "INSERT INTO ce_points_ledger(chat_id,user_id,kind,source,amount,created_at) VALUES(?,?,'checkin',?,?,?)",
                 (chat, user, day, award, now),

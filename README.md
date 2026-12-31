@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.3.7</h1>
+<h1 align="center">AI-智能广告杀手 v0.3.8</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -10,6 +10,12 @@
 </p>
 
 ---
+
+## v0.3.8 每日签到随机积分
+
+- 群内 `/config → 娱乐与群运营 → 群运营 → 签到与贡献积分`，在私聊管理面板选择「设置随机积分」，回复 `1-10` 即设置每天签到随机获得 1 至 10 分（支持 1–100 的整数范围，含上下限）。
+- 「设置固定积分」可切回固定模式。两种模式分别按群保存；旧群保持已有固定分值和时区，历史流水不变。
+- 成员在 `/community → 签到与贡献积分` 可看到当前奖励模式，签到弹窗显示实际到账积分。服务器仅在首次成功签到时随机抽取并事务入账，重复点击、切换模式或重启不会重复发放。积分仍仅为社区荣誉，非现金、不可兑换或下注。
 
 ## v0.3.7 群内统一游戏目录
 
@@ -140,7 +146,7 @@
 | **解封申诉专属接收人** | `/config` → 日志与申诉 → **解封申诉**，从私聊独立配置主/备用接收管理员（用户名或 ID）、未处理提醒。待处理列表独立可用，申诉始终由真人管理员决定解封或维持封禁。 |
 | **主备 AI 自动切换** | 主人私聊 `/start` → **配置 AI 接口 / API Key** → **主备模型设置**。使用独立备用接口、模型、密钥，可测试文本/识图；配置后须另行确认授权开启。主接口失败按冷却周期尝试备用并探测恢复；矛盾裁决不交备用模型猜测。默认关闭。 |
 | **群级 AI 每日用量控制** | `/config` → 运维与权限 → **AI 安全与预算**。按 UTC 日设置实际请求次数上限、预估 Token 额度（0 不限）；重试/主备切换均计入。达到额度时停止新增相关 AI 请求，保留基础防护和人工复核入口。 |
-| **签到与贡献积分** | `/config` → 娱乐与群运营 → **群运营 → 签到与贡献积分**（需主人开放群运营试点）。支持每日签到分值、UTC 偏移时区、贡献任务及人工审批、积分流水。成员 `/community` 中签到、申请贡献奖励或选择参加匿名排行榜；不因聊天次数奖励，不兑换商品、现金或抽奖机会。默认关闭。 |
+| **签到与贡献积分** | `/config` → 娱乐与群运营 → **群运营 → 签到与贡献积分**（需主人开放群运营试点）。支持固定或随机每日签到分值、UTC 偏移时区、贡献任务及人工审批、积分流水。成员 `/community` 中签到、申请贡献奖励或选择参加匿名排行榜；不因聊天次数奖励，不兑换商品、现金或抽奖机会。默认关闭。 |
 
 Token 额度是发请求前的保守估算和收到响应后的用量校正，**不是服务商账单的硬上限**；无法确认的请求保留估算。启动自检、主人全局诊断等不能归属单群的请求不计入群预算。备用接口启用后可能接收待审聊天摘要/图片并产生费用，只有主人明确授权才可用；更改备用配置后须重新授权。其他功能保持原有设置，升级前请停止旧实例，再完整备份 `.env` 与 `data/`。
 
@@ -223,11 +229,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.7`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.8`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.7 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.7/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.8 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.8/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest
