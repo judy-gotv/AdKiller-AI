@@ -1,10 +1,10 @@
-# 🌏 大型联机世界（v0.3.6）
+# 🌏 大型联机世界（v0.3.7）
 
 八款都是可交互多人网页游戏，不是 Telegram 聊天按钮模拟。每个世界共享**同一机器人实例**的 SQLite 进度，从 0.3.5 起全局和每群全部默认开放，仍只允许实际获准群的当前成员进入。不把 Telegram 群信息、实名或地理位置用作世界数据；在家乡象棋任意自选城市。所有虚构资源与荣誉不与商城、签到、抽奖或现金兑换挂钩，无充值、下注或奖品。
 
 ## 部署与升级
 
-已经部署 0.2.10 棋牌并可通过 HTTPS 访问的用户，**不用重新配置域名、Cloudflare、宝塔或端口**。继续使用原 `GAMES_WEB_URL`、`GAMES_WEB_HOST=0.0.0.0`、`GAMES_WEB_PORT=8787`，Docker 保留 `-p 127.0.0.1:8787:8787` 和原 `.env`、`data` 绑定挂载。停止旧容器且完整备份 `.env` 与 `data/` 后重建，不能同一 Bot Token 同时启动两容器。镜像支持 `:0.3.6` 和 `:latest`。
+已经部署 0.2.10 棋牌并可通过 HTTPS 访问的用户，**不用重新配置域名、Cloudflare、宝塔或端口**。继续使用原 `GAMES_WEB_URL`、`GAMES_WEB_HOST=0.0.0.0`、`GAMES_WEB_PORT=8787`，Docker 保留 `-p 127.0.0.1:8787:8787` 和原 `.env`、`data` 绑定挂载。停止旧容器且完整备份 `.env` 与 `data/` 后重建，不能同一 Bot Token 同时启动两容器。镜像支持 `:0.3.7` 和 `:latest`。
 
 新部署参考 [棋牌 HTTPS 部署指南](games-deploy.md)。例如原 HTTPS 地址 `https://example.com/games/`，世界大厅在 `https://example.com/games/worlds/`，所有 API 都走原同源 `/games/api`。Nginx 的 `location ^~ /games/` 使用 `proxy_pass http://127.0.0.1:8787;`，保留路径，不要追加尾部斜杠或重写前缀；CDN 建议对 `/games/*` 绕过缓存。公网不可直接暴露明文 8787，Bot Token 永远保留服务端。
 

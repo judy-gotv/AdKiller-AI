@@ -26,6 +26,7 @@
   let roomId = params.get("room") || "";
   if (roomId.length > 128) roomId = "";
   let inviteRoomId = roomId; roomId = "";
+  let selectedKind = Object.prototype.hasOwnProperty.call(KINDS,params.get("kind")) ? params.get("kind") : "";
   let section = "gate";
   let room = null;
   let selected = new Set();
@@ -162,7 +163,11 @@
     const gameList = $("games");
     gameList.replaceChildren();
     const kinds = Array.isArray(data.kinds) ? data.kinds : [];
-    for (const k of kinds) {
+    const chosen=kinds.find(k=>k.id===selectedKind);
+    $("lobby-title").textContent=chosen?kindLabel(selectedKind)+"专区":"选择游戏";
+    $("all-games").hidden=!selectedKind;
+    if(selectedKind&&!chosen)gameList.append(empty("本群已暂停该游戏。点击「查看全部棋牌」选择其他游戏。"));
+    for (const k of selectedKind?kinds.filter(k=>k.id===selectedKind):kinds) {
       const id = str(k.id);
       if (!KINDS[id]) continue;
       const tile = el("article","game");
@@ -177,7 +182,7 @@
     }
     if (!gameList.childNodes.length) gameList.append(empty("本群暂无已开启的游戏。"));
     const list = $("room-list"); list.replaceChildren();
-    for (const r of Array.isArray(data.lobby) ? data.lobby : []) {
+    for (const r of (Array.isArray(data.lobby) ? data.lobby : []).filter(r=>!selectedKind||r.kind===selectedKind)) {
       const row = el("div","room-row");
       const info = el("div");
       info.append(el("strong",null,kindLabel(r.kind)),el("p",null,"房间 "+str(r.id)+" · "+str(r.count)+"/"+str(r.capacity)+" 人"));
@@ -405,6 +410,7 @@
     const deadline=Number(room?.deadline);
     $("clock").textContent=deadline>0&&room?.phase==="playing" ? "剩余 "+Math.max(0,Math.ceil(deadline-Date.now()/1000))+" 秒" : "";
   }
+  $("all-games").addEventListener("click",()=>{selectedKind="";const u=new URL(location.href);u.searchParams.delete("kind");try{history.replaceState(null,"",u)}catch(_){};renderLobby(lastLobby);schedulePoll();});
   $("refresh-lobby").addEventListener("click",()=>perform("lobby"));
   $("join-form").addEventListener("submit",event=>{event.preventDefault();const id=$("room-code").value.trim();if(id)perform("join",{room_id:id});});
   $("show-history").addEventListener("click",()=>perform("history"));
@@ -444,15 +450,15 @@
     const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?(?:_([fg])_([0-9a-f]{16}))?$/.exec(startParam);
     if(world){
       const target=new URL("worlds/",location.href);
-      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","7");
+      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","8");
       if(world[2])target.searchParams.set("kind",world[2]);
       if(world[3])target.searchParams.set("invite",world[3]+"_"+world[4]);
       const fragment=new URLSearchParams(String(location.hash||"").replace(/^#/,""));
       fragment.set("tgWebAppData",initData);target.hash=fragment.toString();
       location.replace(target.href);return;
     }
-    const direct=/^games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24}))?$/.exec(startParam);
-    if(direct&&!chatId){chatId="-"+direct[1];inviteRoomId=direct[2]||"";}
+    const direct=/^games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24})|_k_(landlord|sichuan|guangdong|guandan|paodekuai|tractor))?$/.exec(startParam);
+    if(direct&&!chatId){chatId="-"+direct[1];inviteRoomId=direct[2]||"";selectedKind=direct[3]||"";}
     chatId = chatId || parseGroup(startParam);
     connection("connecting", "正在验证身份");
     show("lobby");

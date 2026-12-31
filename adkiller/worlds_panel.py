@@ -158,8 +158,16 @@ async def cmd_worlds(update,context):
     cid=msg.chat.id
     if not s.games.allowed_group(cid) or not s.games.permit_entry(cid,user.id):return
     engine.mark_command_handled(cid,msg.message_id)
+    if not await s.games.current_member(cid,user.id):return
+    if not kind:
+        # Preserve opt-in durable activity cards, but ordinary command replies
+        # always enumerate every enabled game even when cards are disabled.
+        if s.active(cid) and s.games.invites.settings(cid)[1]:
+            if s.games.invites.queue_world(cid,"all",user.id,getattr(msg,"message_thread_id",None),time.time()):return
+        text,rows=s.games.invites.directory(cid)
+        await s.games.invites.reply_entry(msg,context.bot,text or "本群没有开放的游戏，请联系管理员。",**({"reply_markup":InlineKeyboardMarkup(rows)} if rows else {}))
+        return
     if not s.active(cid):await s.games.invites.reply_entry(msg,context.bot,"大型联机世界未开放，可联系管理员通过 /config 开启。");return
-    if not await s.games.current_member(cid,user.id) or not s.active(cid):return
     if kind and not s.mode_active(cid,kind):
         await s.games.invites.reply_entry(msg,context.bot,"本群未开放此世界。");return
     if s.games.invites.settings(cid)[1]:

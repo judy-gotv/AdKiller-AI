@@ -1,4 +1,4 @@
-"""Durable, bounded Telegram invitation cards for the eleven free games.
+"""Durable, bounded Telegram invitation cards for the free games.
 
 Cards are read-only projections of the actual game state. Sending failures never
 roll back gameplay, and an ambiguous send is never automatically replayed.
@@ -131,6 +131,39 @@ class GameInvites:
             rows.append([InlineKeyboardButton("备用私聊入口",url=self.link(cid,payload,private=True))])
         return rows
 
+    def directory(self,cid):
+        """Compact, live-gated directory: each button targets its exact game."""
+        rows=[];sections=[];fallback=[]
+        for kinds,icons,prefix,title,active in (
+            (WORLD_KINDS,WORLD_ICONS,"worlds","🌏 联机世界",self.games.worlds.mode_active),
+            (KINDS,ICONS,"games","🀄 棋牌娱乐",self.games.mode_active),
+        ):
+            buttons=[];labels=[]
+            for k,v in kinds.items():
+                if not active(cid,k):continue
+                payload=f"worlds_{-cid}_{k}" if prefix=="worlds" else f"games_{-cid}_k_{k}"
+                link=self.link(cid,payload)
+                if not link:continue
+                labels.append(v[0])
+                buttons.append(InlineKeyboardButton(f"{icons[k]} {v[0]}",url=link))
+            if not buttons:continue
+            sections.append(f"{title}（{len(buttons)} 款）"+"：\n"+"、".join(labels))
+            # Long names remain on full-width rows; shorter adjacent buttons pair.
+            row=[]
+            for b in buttons:
+                if len(b.text)>12:
+                    if row:rows.append(row);row=[]
+                    rows.append([b]);continue
+                row.append(b)
+                if len(row)==2:rows.append(row);row=[]
+            if row:rows.append(row)
+            if self.direct(cid):
+                fallback.append(InlineKeyboardButton("私聊："+title[2:].strip(),url=self.link(cid,f"{prefix}_{-cid}",private=True)))
+        if not rows:return "",[]
+        if fallback:rows.append(fallback)
+        n=sum(1 for row in rows for b in row if not b.text.startswith("私聊："))
+        return "\n\n".join([f"🎮 免费游戏大厅 · 已开放 {n} 款",*sections,"👇 点击下方游戏名称进入"+("（直开失败可用私聊入口）" if fallback else "（机器人私聊入口）")]),rows
+
     def _queue(self,cid,key,kind,subject,uid,thread,now):
         old=self.conn.execute("SELECT * FROM game_invite_cards WHERE chat_id=? AND card_key=?",(cid,key)).fetchone()
         if old:
@@ -223,9 +256,17 @@ class GameInvites:
                      f"玩法：{WORLD_KINDS[k][1]}"]
             link=self.link(cid,f"worlds_{-cid}_{k}")
             if link:rows.append([InlineKeyboardButton(f"{WORLD_ICONS[k]} 进入{WORLD_KINDS[k][0]}"+("" if self.direct(cid) else "（私聊）"),url=link)])
-        text.append("👇 选择世界进入可视化游戏 · 免费合作与竞技")
+        if subject=="all":
+            cards=[k for k in KINDS if self.games.mode_active(cid,k)]
+            if cards:
+                text.append("🀄 棋牌娱乐："+ "、".join(KINDS[k][0] for k in cards))
+                entries=[InlineKeyboardButton(f"{ICONS[k]} {KINDS[k][0]}",url=self.link(cid,f"games_{-cid}_k_{k}")) for k in cards if self.link(cid,f"games_{-cid}_k_{k}")]
+                rows.extend([entries[i:i+2] for i in range(0,len(entries),2)])
+        text.append("👇 选择游戏进入可视化界面 · 免费合作与竞技")
         if self.direct(cid):
             rows.append([InlineKeyboardButton("备用私聊入口",url=self.link(cid,f"worlds_{-cid}"+(f"_{subject}" if subject!="all" else ""),private=True))])
+            if subject=="all" and cards:
+                rows.append([InlineKeyboardButton("棋牌备用私聊入口",url=self.link(cid,f"games_{-cid}",private=True))])
         return "\n".join(text),rows,False
 
     def _set_status(self,row,status,now,*,message_id=None,digest=""):

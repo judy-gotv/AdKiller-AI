@@ -61,7 +61,7 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
             self.ctx.args=[payload]
             await worlds_start(NS(message=msg,effective_user=User(2,'P',False)),self.ctx)
             url=msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url
-            self.assertEqual(url,f'https://game.example/games/worlds/?chat={A}&ui=7&kind={kind}&invite=f_{code}')
+            self.assertEqual(url,f'https://game.example/games/worlds/?chat={A}&ui=8&kind={kind}&invite=f_{code}')
             second=await self.op(A,2,'world_action',kind=kind,action={'type':'join','revision':0})
             # No friendship on merely opening the invitation or creating a profile.
             self.assertFalse(second['state']['friends'])
@@ -153,10 +153,10 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runner.cleanup)
         base=f'http://127.0.0.1:{runner.addresses[0][1]}/games/'
         async with ClientSession() as c:
-            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=7',await r.text())
+            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=8',await r.text())
             for k in WORLD_KINDS:
                 for ext in ('js','css'):
-                    async with c.get(base+f'worlds/world_{k}.{ext}?v=7') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
+                    async with c.get(base+f'worlds/world_{k}.{ext}?v=8') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
             async with c.get(base+'worlds/worlds.py') as r:self.assertEqual(r.status,404)
             for signature,expect in [('',401),(signed(8),400),(signed(1),200)]:
                 async with c.post(base+'api',json={'op':'world_lobby','chat_id':str(A)},headers={'X-Telegram-Init-Data':signature,'Origin':'https://game.example'}) as r:
@@ -164,7 +164,7 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
                     if expect==200:self.assertEqual(len(body['kinds']),8)
         msg=NS(chat=Chat(1,'private'),reply_text=AsyncMock());self.ctx.args=['worlds_'+str(-A)]
         await worlds_start(NS(message=msg,effective_user=User(1,'P',False)),self.ctx)
-        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=7')
+        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=8')
 
     async def test_schema_group_scope_and_existing_game_storage(self):
         self.enable(A,*WORLD_KINDS)

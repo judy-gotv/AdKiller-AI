@@ -14,7 +14,7 @@ from .game_invites import ENTRY_TTLS, entry_ttl_label
 from .module_roles import module_allowed
 
 PATTERN=r"^games:(?:home|toggle|mode|seconds|gd|gdrule|rooms|cancel|confirm|invites|direct|entryttl):-[1-9][0-9]{0,18}(?::[a-z0-9_]{1,24})?$"
-START=re.compile(r"games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24}))?$")
+START=re.compile(r"games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24})|_k_(landlord|sichuan|guangdong|guandan|paodekuai|tractor))?\Z")
 
 
 def btn(label,op,cid,suffix=None):
@@ -176,7 +176,7 @@ async def handle_games_panel(update,context):
         pass
 
 
-async def private_entry(update,context,cid,rid=None):
+async def private_entry(update,context,cid,rid=None,kind=None):
     engine=context.application.bot_data["engine"]
     service=engine.games
     msg=update.message;user=update.effective_user
@@ -188,15 +188,18 @@ async def private_entry(update,context,cid,rid=None):
     if not await service.current_member(cid,user.id) or not service.active(cid):
         await msg.reply_text("无法确认你是本群当前成员，请返回原群重试。")
         return
+    if kind is not None and not service.mode_active(cid,kind):
+        await msg.reply_text("本群尚未开启此棋牌游戏，请返回原群。")
+        return
     # The room join is not executed by the link itself. The authenticated user chooses join.
     if rid:
         r=service.store.room(cid,rid)
         if not r or not service.mode_active(cid,r["kind"]):
             await msg.reply_text("该房间已结束或未开放，请从原群 /games 打开。")
             return
-    await msg.reply_text("🀄 免费棋牌娱乐大厅\n点击下方进入真人牌桌。仅荣誉战绩，不涉及下注、充值或现金。",
+    await msg.reply_text("🀄 "+(KINDS[kind][0] if kind else "免费棋牌娱乐大厅")+"\n点击下方进入真人牌桌。仅荣誉战绩，不涉及下注、充值或现金。",
                         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开可视化牌桌",
-                            web_app=WebAppInfo(service.url(cid,rid)))]]))
+                            web_app=WebAppInfo(service.url(cid,rid,kind=kind)))]]))
 
 
 async def games_start(update,context):
@@ -207,7 +210,7 @@ async def games_start(update,context):
     if not m or not 0<int(m[1])<2**63:
         await update.message.reply_text("无效游戏链接，请从原群 /games 打开。")
         return True
-    await private_entry(update,context,-int(m[1]),m[2])
+    await private_entry(update,context,-int(m[1]),m[2],m[3])
     return True
 
 
@@ -225,14 +228,7 @@ async def cmd_games(update,context):
     if not engine.games.allowed_group(cid):return
     if not engine.games.permit_entry(cid,user.id):return
     engine.mark_command_handled(cid,msg.message_id)
-    if not engine.games.active(cid):
-        await engine.games.invites.reply_entry(msg,context.bot,"本群棋牌大厅未开放。管理员可通过 /config 设置。")
+    if not await engine.games.current_member(cid,user.id):
         return
-    if not await engine.games.current_member(cid,user.id) or not engine.games.active(cid):
-        return
-    link=engine.games.invite_url(cid)
-    if not link:
-        await engine.games.invites.reply_entry(msg,context.bot,"无法生成机器人私聊入口，请稍后重试。")
-        return
-    await engine.games.invites.reply_entry(msg,context.bot,"🀄 进入本群免费棋牌大厅，选择创建或加入房间。",
-                         reply_markup=InlineKeyboardMarkup(engine.games.invites.buttons(cid,f"games_{-cid}","打开棋牌大厅")))
+    text,rows=engine.games.invites.directory(cid)
+    await engine.games.invites.reply_entry(msg,context.bot,text or "本群没有开放的游戏，请联系管理员。",**({"reply_markup":InlineKeyboardMarkup(rows)} if rows else {}))

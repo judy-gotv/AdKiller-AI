@@ -42,7 +42,7 @@ function signed(uid,startParam) {
         await r.fulfill({status:resp.status,headers,body:bytes});
       });
       await p.addInitScript(()=>{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.__copiedInvite=value}}});});
-      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=7'+(privateInvite||''))+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=8'+(privateInvite||''))+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
       if(directKind){
         await p.locator(`.${directKind.split("_")[0]}-world`).waitFor({timeout:12000});
         assert.equal(record.last.kind,directKind.split("_")[0]);return {p,record};

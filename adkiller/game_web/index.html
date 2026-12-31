@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="dark light">
   <meta name="referrer" content="no-referrer">
   <title>AdKiller AI · 棋牌大厅</title>
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
   <script id="telegram-sdk" src="https://telegram.org/js/telegram-web-app.js" async></script>
-  <script src="invite.js?v=7" defer></script>
-  <script src="app.js?v=7" defer></script>
+  <script src="invite.js?v=8" defer></script>
+  <script src="app.js?v=8" defer></script>
 </head>
 <body>
   <header class="app-header">
@@ -28,8 +28,9 @@
       <p class="subtext">免费娱乐 · 不下注 · 不兑换现金</p>
     </section>
     <section id="lobby" hidden>
-      <div class="section-head"><div><p class="eyebrow">PLAY TOGETHER</p><h2>选择游戏</h2><p id="group-info" class="subtext"></p></div>
+      <div class="section-head"><div><p class="eyebrow">PLAY TOGETHER</p><h2 id="lobby-title">选择游戏</h2><p id="group-info" class="subtext"></p></div>
         <button type="button" id="show-history" class="secondary">我的战绩</button></div>
+      <button id="all-games" type="button" class="secondary" hidden>查看全部棋牌</button>
       <div id="reconnect" class="panel" hidden></div>
       <div class="game-grid" id="games"></div>
       <section class="panel rooms-panel">

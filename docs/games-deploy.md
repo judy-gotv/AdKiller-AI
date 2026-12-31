@@ -1,4 +1,4 @@
-# 免费棋牌娱乐大厅（v0.3.6）
+# 免费棋牌娱乐大厅（v0.3.7）
 
 本大厅包含六种可实际联机的游戏：斗地主、四川麻将、广东麻将、掼蛋、跑得快、升级（拖拉机）。是自托管、服务器校验的可视化 Telegram Mini App，不是独立收费游戏平台。**没有充值、付费筹码、下注、现金或实物兑换**，游戏荣誉分与商城、签到、抽奖完全隔离。
 
@@ -19,12 +19,12 @@
 2. **Docker run 示例（全新安装）**，替换为你实际的配置和数据目录：
 
    ```bash
-   docker pull ghcr.io/judy-gotv/adkiller-ai:0.3.6
+   docker pull ghcr.io/judy-gotv/adkiller-ai:0.3.7
    docker run -d --name adkiller --restart unless-stopped \
      --env-file /opt/jiqiren/.env \
      --mount type=bind,src=/opt/jiqiren/data,dst=/app/data \
      -p 127.0.0.1:8787:8787 \
-     ghcr.io/judy-gotv/adkiller-ai:0.3.6
+     ghcr.io/judy-gotv/adkiller-ai:0.3.7
    ```
 
    Compose 用户可在自己的覆盖配置中添加 `ports: ["127.0.0.1:8787:8787"]` 后重建；默认 Compose **不会映射此端口**。不要再运行上述 docker run。

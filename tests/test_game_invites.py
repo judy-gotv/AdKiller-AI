@@ -14,7 +14,7 @@ from adkiller.storage import Storage
 from adkiller.games_store import KINDS
 from adkiller.worlds_store import WORLD_KINDS
 from adkiller.worlds_panel import cmd_worlds,worlds_start,callback as worlds_callback
-from adkiller.games_panel import handle_games_panel,cmd_games
+from adkiller.games_panel import handle_games_panel,cmd_games,games_start
 from adkiller.game_invites import GameInvites,card_name
 
 CID=-10076543
@@ -49,6 +49,59 @@ class InvitesTest(unittest.IsolatedAsyncioTestCase):
     async def click(self,uid,op):
         q=NS(data=f"games:{op}:{CID}",from_user=User(uid,"Fixture",False),message=NS(chat=Chat(CID,"supergroup")),answer=AsyncMock(),edit_message_text=AsyncMock())
         await handle_games_panel(NS(callback_query=q),self.ctx);return q
+    async def test_both_commands_show_complete_selectable_directory_and_pause(self):
+        self.cards.set_entry_ttl(CID,0)
+        expected={f"worlds_{-CID}_{k}" for k in WORLD_KINDS}|{f"games_{-CID}_k_{k}" for k in KINDS}
+        uid=User(2,"Fixture",False)
+        async def run(handler):
+            # Each command is tested independently of the shared flood limiter.
+            self.s.entries.clear()
+            msg=NS(chat=Chat(CID,"supergroup"),message_id=11,sender_chat=None,reply_text=AsyncMock())
+            await handler(NS(effective_user=uid,message=msg),self.ctx)
+            return msg
+        for direct in (False,True):
+            self.cards.main_available=direct;self.cards.set(CID,"direct",direct)
+            for cmd in (cmd_worlds,cmd_games):
+                msg=await run(cmd)
+                text=msg.reply_text.call_args.args[0]
+                self.assertIn("已开放 14 款",text)
+                rows=msg.reply_text.call_args.kwargs["reply_markup"].inline_keyboard
+                buttons=[b for row in rows for b in row if not b.text.startswith("私聊：")]
+                self.assertEqual(len(buttons),14)
+                self.assertEqual({b.url.split("=")[1] for b in buttons},expected)
+                self.assertTrue(all(("?startapp=" if direct else "?start=") in b.url for b in buttons))
+                self.assertFalse(msg.reply_text.call_args.kwargs["do_quote"])
+        self.s.worlds.store.configure(CID,"parking",False)
+        self.s.store.configure(CID,kind="tractor",kind_enabled=False)
+        msg=await run(cmd_worlds)
+        self.assertIn("已开放 12 款",msg.reply_text.call_args.args[0])
+        urls={b.url for row in msg.reply_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row}
+        self.assertFalse(any(u.endswith("_parking") or u.endswith("_k_tractor") for u in urls))
+        self.s.worlds.store.configure(CID,"lobby",False)
+        msg=await run(cmd_worlds)
+        self.assertIn("已开放 5 款",msg.reply_text.call_args.args[0])
+        self.s.store.configure(CID,enabled=False)
+        msg=await run(cmd_games)
+        self.assertNotIn("reply_markup",msg.reply_text.call_args.kwargs)
+        self.members.remove(2)
+        msg=await run(cmd_worlds)
+        msg.reply_text.assert_not_awaited()
+
+    async def test_exact_card_mode_private_fallback_preserves_target(self):
+        for k in KINDS:
+            self.ctx.args=[f"games_{-CID}_k_{k}"]
+            msg=NS(chat=Chat(2,"private"),reply_text=AsyncMock())
+            self.assertTrue(await games_start(NS(effective_user=User(2,"Fixture",False),message=msg),self.ctx))
+            self.assertIn(KINDS[k][0],msg.reply_text.call_args.args[0])
+            button=msg.reply_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0]
+            self.assertEqual(button.web_app.url,f"https://game.example/games/?chat={CID}&ui=8&kind={k}")
+        self.s.store.configure(CID,kind="tractor",kind_enabled=False)
+        msg=NS(chat=Chat(2,"private"),reply_text=AsyncMock())
+        self.ctx.args=[f"games_{-CID}_k_tractor"]
+        await games_start(NS(effective_user=User(2,"Fixture",False),message=msg),self.ctx)
+        self.assertNotIn("reply_markup",msg.reply_text.call_args.kwargs)
+        self.assertIn("尚未开启",msg.reply_text.call_args.args[0])
+
     async def test_entry_cleanup_setting_and_restart_safe_exact_message(self):
         self.addCleanup(self.engine.cancel_pending_delete_tasks)
         self.bot.delete_message=AsyncMock()
@@ -137,6 +190,8 @@ class InvitesTest(unittest.IsolatedAsyncioTestCase):
         for i,k in enumerate(WORLD_KINDS):
             self.assertIn(WORLD_KINDS[k][0],kw["text"])
             self.assertEqual(buttons[i][0].url,f"https://t.me/FixtureBot?startapp=worlds_{-CID}_{k}")
+        urls={b.url for row in buttons for b in row}
+        for k in KINDS:self.assertIn(f"https://t.me/FixtureBot?startapp=games_{-CID}_k_{k}",urls)
         await self.s.dispatch({"op":"world_action","chat_id":str(OTHER),"kind":"farm","action":{"type":"join","role":"farm","revision":0}},2,"Other")
         await self.cards.step(time.time()+61)
         self.assertIn("农场 1 人",self.bot.edit_message_text.call_args.kwargs["text"])

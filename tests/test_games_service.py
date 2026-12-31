@@ -209,7 +209,7 @@ class GamesServiceTest(unittest.IsolatedAsyncioTestCase):
         self.ctx.args=[f"games_{-CID}"]
         self.assertTrue(await games_start(NS(message=msg,effective_user=user),self.ctx))
         button=msg.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
-        self.assertEqual(button.web_app.url,f"https://game.example/games/?chat={CID}&ui=7")
+        self.assertEqual(button.web_app.url,f"https://game.example/games/?chat={CID}&ui=8")
         self.assertIsNone(self.store.active(CID,1))
         _,markup=panel_view(self.engine,CID)
         self.assertTrue(any(b.callback_data==f"games:gd:{CID}" for row in markup.inline_keyboard for b in row))

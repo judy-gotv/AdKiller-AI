@@ -86,6 +86,18 @@ function signed(uid,startParam) {
     await invalid.close();
     console.log('Blocked SDK, signed launch fallback, unauthenticated gate and invalid signature verified.');
 
+    // Exact card mode links from the unified group directory do not create a
+    // room or take an unrelated seat; they select the intended mode.
+    for(const [id,label] of Object.entries({landlord:"斗地主",sichuan:"四川麻将",guangdong:"广东麻将",guandan:"掼蛋",paodekuai:"跑得快",tractor:"升级（拖拉机）"})){
+      const page=await prepareClient(4,null,null,false,{sdkBlocked:true,rawInit:signed(4,"games_10023456_k_"+id)});
+      await page.getByRole("heading",{name:label+"专区",exact:true}).waitFor();
+      assert.equal(await page.locator(".game").count(),1);
+      await page.getByRole("heading",{name:label,exact:true}).waitFor();
+      await page.getByRole("button",{name:"查看全部棋牌"}).click();
+      assert.equal(await page.locator(".game").count(),6);
+      await page.close();
+    }
+    console.log("All six exact card mode links target the selected lobby without creating a room.");
     // A signed Main Mini App room invitation opens the exact table, not the
     // lobby or an unrelated room. Group membership remains server-verified.
     const h=await client(1,'-10023456',null);

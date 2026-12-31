@@ -202,8 +202,8 @@ class GameService:
         q.append(now);self.global_moves.append(now)
         return True
 
-    def url(self,cid,rid=None):
-        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"7",**({"room":rid} if rid else {})})
+    def url(self,cid,rid=None,*,kind=None):
+        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"8",**({"room":rid} if rid else {}),**({"kind":kind} if kind in KINDS and not rid else {})})
 
     def invite_url(self,cid,rid=None,*,private=False):
         return self.invites.link(cid,"games_"+str(-cid)+(("_"+rid) if rid else ""),private=private)
