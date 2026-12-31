@@ -472,7 +472,8 @@ def build_budget_view(engine: GuardEngine, gs: GroupSettings, *, notice=""):
         [InlineKeyboardButton("本群主备用量 今日",callback_data=f"cfg:providers_day:{cid}"),
          InlineKeyboardButton("本群主备用量 7日",callback_data=f"cfg:providers_week:{cid}")],
         [InlineKeyboardButton("刷新",callback_data=f"cfg:budget_menu:{cid}"),
-         InlineKeyboardButton("返回",callback_data=f"cfg:open:{cid}")],
+         InlineKeyboardButton("⬅️ 运维与权限",callback_data=f"cfg:cat_ops:{cid}"),
+         InlineKeyboardButton("主面板",callback_data=f"cfg:open:{cid}")],
     ]
     return text, InlineKeyboardMarkup(rows)
 
@@ -500,11 +501,55 @@ def build_rate_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inline
     rows = [[InlineKeyboardButton("关闭短时安全重试" if enabled else "开启短时安全重试",
                                   callback_data=f"cfg:rate_toggle:{cid}")],
             [InlineKeyboardButton("刷新", callback_data=f"cfg:rate_menu:{cid}"),
-             InlineKeyboardButton("返回", callback_data=f"cfg:open:{cid}")]]
+             InlineKeyboardButton("⬅️ 运维与权限", callback_data=f"cfg:cat_ops:{cid}"),
+             InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}")]]
     return text, InlineKeyboardMarkup(rows)
 
 
-def build_panel_view(engine: GuardEngine, gs: GroupSettings, *, private: bool = False) -> tuple[str, InlineKeyboardMarkup]:
+# Root buttons remain short; functional callbacks are unchanged so legacy
+# panels still work. Category navigation itself grants no module privileges.
+CONFIG_CATEGORIES = {
+    "review": ("🧠 审核与识图", "识图、关键词、豁免规则和审核风控。",
+               {"vision", "gray", "cas", "localrules", "exempts", "mv22"}),
+    "security": ("🚨 安全防护", "新人验证、防刷屏、团伙联动及有害消息拦截。",
+                 {"captcha", "flood", "swarm", "edited", "malware", "viabot"}),
+    "audit": ("📬 日志与申诉", "群内播报、私聊推送、申诉、查杀诊断及工作台。",
+              {"service", "announce_menu", "log_menu", "diagnosis_menu", "imp_menu",
+               "appeal_menu", "sample_menu", "wb"}),
+    "community": ("🎮 娱乐与群运营", "商城、抽奖、群运营、棋牌与大型联机世界。",
+                  {"community_shop", "community_raffle", "shop_panel", "raffle_panel",
+                   "games", "worlds", "ce", "jobs"}),
+    "ops": ("⚙️ 运维与权限", "模型自检、预算、缓存、限流、试点及管理员权限。",
+            {"reprobe", "budget_menu", "cache_menu", "rate_menu", "ox", "roles"}),
+}
+_CONFIG_COMMON = {"mode", "score", "antiraid"}
+
+
+def _config_button_key(button):
+    parts = (button.callback_data or "").split(":")
+    return parts[1] if len(parts)>1 and parts[0]=="cfg" else parts[0]
+
+
+def _config_action_page(action):
+    # Derive the containing view from the action, not global mutable UI state.
+    # Direct callbacks on old messages remain valid and land in the right
+    # category even across restarts or concurrently opened panels.
+    if action.startswith("cat_") and action[4:] in CONFIG_CATEGORIES:
+        return action[4:]
+    if action == "detail":
+        return "detail"
+    for key, (_, _, actions) in CONFIG_CATEGORIES.items():
+        if action in actions:
+            return key
+    if action == "appeal_toggle":
+        return "audit"
+    if action == "announce":
+        return "audit"
+    return "root"
+
+
+def build_panel_view(engine: GuardEngine, gs: GroupSettings, *, private: bool = False,
+                     page: str = "root") -> tuple[str, InlineKeyboardMarkup]:
     m = engine.storage.get_today_metrics(gs.chat_id)
     trusted = engine.storage.trusted_count(gs.chat_id)
     now = time.time()
@@ -714,10 +759,65 @@ def build_panel_view(engine: GuardEngine, gs: GroupSettings, *, private: bool = 
             ],
         ]
     )
+    # This single button inventory is also the source for all categories.
+    # Preserve the original functional callback IDs and dynamic labels.
+    def selected(keys):
+        result=[]
+        for row in keyboard.inline_keyboard:
+            kept=[b for b in row if _config_button_key(b) in keys]
+            if kept:result.append(kept)
+        return result
+
+    def button(label, action):
+        return InlineKeyboardButton(label, callback_data=f"cfg:{action}:{cid}")
+
+    close=[button("🗑 关闭面板", "close")]
+    back=[button("⬅️ 返回主面板", "open")]
+    if page == "detail":
+        # Full legacy status (including detailed review, CAS, captcha and token
+        # metrics) stays available but no longer crowds the primary menu.
+        detail = text.rsplit("点击下方按钮实时生效，无需重启服务器：", 1)[0]
+        detail += "以上为实时统计；设置请返回主面板。"
+        rows=[[button("🔄 刷新详细状态", "detail")],back,close]
+        return detail,InlineKeyboardMarkup(rows)
+
+    if page in CONFIG_CATEGORIES:
+        title,description,actions=CONFIG_CATEGORIES[page]
+        lines=[f"{title} · 群管理",f"📌 群组：{gs.chat_title or cid}",description,"━━━━━━━━━━━━━━"]
+        if page=="review":
+            lines += [f"引擎：{model_line}",f"识图：{vision_status}",
+                      f"CAS：{engine.cas.status() if gs.cas_enabled else '本群关闭'}",
+                      f"审核范围：{_review_scope_label(gs)} · 白名单 {trusted} 人"]
+        elif page=="security":
+            lines += [f"反炸群：{'已开启，剩余 '+str(raid_rem)+' 分' if gs.antiraid_until>now else '未开启'}",
+                      f"验证：待处理 {cap_counts['pending']} · 已通过 {cap_counts.get('verified',0)} · 重启恢复 {cap_counts.get('recovered',0)}"]
+        elif page=="audit":
+            lines += [f"私聊日志：{log_status}",f"今日封禁 {m['bans']} · 灰区禁言 {m['mutes']}"]
+        elif page=="community":
+            lines += ["各功能独立启停，游戏和商城不共享经济。"]
+        elif page=="ops":
+            lines += [f"今日 Token：{tok_line}",f"今日 AI 异常 {m.get('ai_errors',0)} 次"]
+        lines += ["━━━━━━━━━━━━━━","点击设置立即生效；详细模块内均可返回。"]
+        return "\n".join(lines), InlineKeyboardMarkup([*selected(actions),back,close])
+
+    # The dashboard is deliberately compact; frequent emergency controls
+    # remain one click away, all other actions are grouped by task.
+    root_title=(f"🛡 {__app_name_cn__} v{__version__} 管理面板\n"
+        f"📌 群组：{gs.chat_title or cid}\n"
+        "━━━━━━━━━━━━━━\n"
+        f"• 状态：{mode_str} · 阈值 {gs.spam_score} 分\n"
+        f"• 引擎：{model_line}\n"
+        f"• 识图：{'允许' if gs.vision_enabled else '关闭'} · CAS：{'开启' if gs.cas_enabled else '关闭'}\n"
+        f"• 今日：审核 {m['ai_checks']} · 封禁 {m['bans']} · 灰区禁言 {m['mutes']}\n"
+        "━━━━━━━━━━━━━━\n"
+        "常用设置可直接操作，其他设置按分类打开。")
+    category_buttons=[button(title+" ▸", "cat_"+key) for key,(title,_,_) in CONFIG_CATEGORIES.items()]
+    rows=[*selected(_CONFIG_COMMON),*[category_buttons[i:i+2] for i in range(0,len(category_buttons),2)],
+          [button("📊 详细运行状态 ▸", "detail"), button("🔄 刷新", "open")]]
     if private:
-        keyboard = InlineKeyboardMarkup([*keyboard.inline_keyboard[:-1],
-            [InlineKeyboardButton("⬅️ 返回机器人主菜单", callback_data="nav:private")], keyboard.inline_keyboard[-1]])
-    return text, keyboard
+        rows.append([InlineKeyboardButton("⬅️ 返回机器人主菜单", callback_data="nav:private")])
+    rows.append(close)
+    return root_title, InlineKeyboardMarkup(rows)
 
 
 def build_log_view(engine: GuardEngine, gs: GroupSettings, notice: str = ""):
@@ -741,7 +841,8 @@ def build_log_view(engine: GuardEngine, gs: GroupSettings, notice: str = ""):
         [InlineKeyboardButton("绑定到我", callback_data=f"cfg:bindlog:{cid}"),
          InlineKeyboardButton("指定管理员", callback_data=f"cfg:log_assign:{cid}")],
         [InlineKeyboardButton("恢复默认接收方", callback_data=f"cfg:log_default:{cid}")],
-        [InlineKeyboardButton("⬅️ 返回管理面板", callback_data=f"cfg:open:{cid}")],
+        [InlineKeyboardButton("⬅️ 日志与申诉", callback_data=f"cfg:cat_audit:{cid}"),
+         InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}")],
     ])
 
 
@@ -867,7 +968,8 @@ def build_exempts_view(engine: GuardEngine, gs: GroupSettings) -> tuple[str, Inl
                 ),
             ],
             [
-                InlineKeyboardButton("⬅️ 返回主面板", callback_data=f"cfg:open:{cid}"),
+                InlineKeyboardButton("⬅️ 审核与识图", callback_data=f"cfg:cat_review:{cid}"),
+                InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}"),
                 InlineKeyboardButton("🗑 关闭面板", callback_data=f"cfg:close:{cid}"),
             ],
         ]
@@ -932,7 +1034,8 @@ def build_announce_view(
                 InlineKeyboardButton("👀 预览播报效果", callback_data=f"cfg:an_preview:{cid}"),
             ],
             [
-                InlineKeyboardButton("⬅️ 返回主面板", callback_data=f"cfg:open:{cid}"),
+                InlineKeyboardButton("⬅️ 日志与申诉", callback_data=f"cfg:cat_audit:{cid}"),
+                InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}"),
                 InlineKeyboardButton("🗑 关闭面板", callback_data=f"cfg:close:{cid}"),
             ],
         ]
@@ -2590,6 +2693,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     except ValueError:
         return
 
+    panel_chat = getattr(query.message, "chat", None)
+    panel_chat_id = getattr(panel_chat, "id", None)
+    private_panel = bool(panel_chat and getattr(panel_chat, "type", None)==ChatType.PRIVATE and panel_chat_id==user.id)
+    if (not private_panel and panel_chat_id != cid) or getattr(user, "is_bot", False):
+        await query.answer("请在原群或本人私聊操作管理面板", show_alert=True)
+        return
+
     if not engine.is_group_allowed(cid):
         await query.answer("该群未在 ALLOWED_GROUP_IDS 允许列表中", show_alert=True)
         return
@@ -2607,12 +2717,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer("没有这个模块的管理权限。请联系群主分配。", show_alert=True)
         return
 
-    panel_chat = getattr(query.message, "chat", None)
-    panel_chat_id = panel_chat.id if panel_chat else cid
     panel_msg_id = getattr(query.message, "message_id", 0) or 0
 
+    def clear_panel_input():
+        # Navigating or closing one group's panel must not discard a pending
+        # form for a different group in the same personal DM.
+        pending=engine.pending_admin_input.get((panel_chat_id,user.id))
+        if pending and pending.target_group_id==cid:
+            engine.clear_admin_input_state(panel_chat_id,user.id)
+
     if action == "close":
-        engine.clear_admin_input_state(panel_chat_id, user.id)
+        clear_panel_input()
         try:
             deleted = await query.message.delete()
         except TelegramError:
@@ -2637,9 +2752,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     gs = engine.get_group_settings(cid)
     toast = "已更新"
 
-    if action == "open":
-        engine.clear_admin_input_state(panel_chat_id, user.id)
-        toast = "已打开面板"
+    if action == "open" or action == "detail" or action in {"cat_"+name for name in CONFIG_CATEGORIES}:
+        clear_panel_input()
+        page=_config_action_page(action)
+        toast = "已打开面板" if page=="root" else ("详细运行状态" if page=="detail" else CONFIG_CATEGORIES[page][0])
     elif action in ("diagnosis_menu", "diagnosis_toggle"):
         from .review_diagnosis import view
         if action == "diagnosis_toggle":
@@ -2679,7 +2795,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer("已使本群旧缓存失效" if notice else "审核缓存")
         markup = InlineKeyboardMarkup([
             [InlineKeyboardButton("♻️ 本群缓存立即失效", callback_data=f"cfg:cache_clear:{cid}")],
-            [InlineKeyboardButton("⬅️ 返回", callback_data=f"cfg:open:{cid}")],
+            [InlineKeyboardButton("⬅️ 运维与权限", callback_data=f"cfg:cat_ops:{cid}"),
+             InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}"),],
         ])
         try:
             await query.edit_message_text(text, reply_markup=markup)
@@ -2824,7 +2941,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 "\n最近执行记录：\n" + history)
         markup = InlineKeyboardMarkup([[InlineKeyboardButton("关闭联动" if enabled else "开启联动", callback_data=f"cfg:sample_toggle:{cid}")],
                                       [InlineKeyboardButton("详细执行记录 / 日期筛选（私聊）",callback_data=f"cfg:sample_history:{cid}")],
-                                      [InlineKeyboardButton("返回", callback_data=f"cfg:open:{cid}")]])
+                                      [InlineKeyboardButton("⬅️ 日志与申诉", callback_data=f"cfg:cat_audit:{cid}"),
+                                       InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}")]])
         await query.answer(f"样本联动已{'开启' if enabled else '关闭'}" if action == "sample_toggle" else "样本查杀联动")
         try:
             await query.edit_message_text(text, reply_markup=markup)
@@ -3175,7 +3293,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     elif action == "reprobe":
         await query.answer("正在重新探测主模型多模态能力，请稍候...")
         report = await engine.llm.probe_capabilities(chat_id=cid)
-        text, markup = build_panel_view(engine, gs, private=bool(panel_chat and panel_chat.type==ChatType.PRIVATE and panel_chat.id==user.id))
+        text, markup = build_panel_view(engine, gs, private=private_panel, page=_config_action_page(action))
         try:
             await query.edit_message_text(text, reply_markup=markup)
         except TelegramError:
@@ -3192,7 +3310,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     await query.answer(toast)
-    text, markup = build_panel_view(engine, gs, private=bool(panel_chat and panel_chat.type==ChatType.PRIVATE and panel_chat.id==user.id))
+    text, markup = build_panel_view(engine, gs, private=private_panel, page=_config_action_page(action))
     try:
         await query.edit_message_text(text, reply_markup=markup)
     except TelegramError:

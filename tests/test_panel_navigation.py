@@ -129,6 +129,119 @@ class NavigationTest(unittest.IsolatedAsyncioTestCase):
         for name,view,target in cases:
             with self.subTest(name=name):self.assert_target(view,target)
 
+    async def test_compact_root_and_every_original_action_is_reachable(self):
+        # This exact inventory is the complete old /config action set.
+        old={"mode","score","antiraid","vision","gray","cas","captcha","flood",
+             "swarm","edited","malware","viabot","service","announce_menu",
+             "localrules","exempts","community_shop","community_raffle",
+             "shop_panel","raffle_panel","log_menu","reprobe","budget_menu",
+             "cache_menu","rate_menu","diagnosis_menu","games","worlds","imp_menu",
+             "appeal_menu","sample_menu","mv22","wb","ce","jobs","ox","roles"}
+        for chat in (Chat(CID,"supergroup"),Chat(1,"private")):
+            private=chat.type=="private"
+            q=await self.click(f"cfg:open:{CID}",chat=chat)
+            text=q.edit_message_text.call_args.args[0]
+            self.assertLess(len(text.splitlines()),14)
+            markup=q.edit_message_text.call_args.kwargs["reply_markup"]
+            self.assertLessEqual(len(markup.inline_keyboard),8)
+            found=set()
+            for b in (b for row in markup.inline_keyboard for b in row):
+                key=panel._config_button_key(b)
+                if key in old:found.add(key)
+            self.assertEqual(found,{"mode","score","antiraid"})
+            for category in panel.CONFIG_CATEGORIES:
+                data=f"cfg:cat_{category}:{CID}"
+                self.assert_target((None,markup),data)
+                q=await self.click(data,chat=chat)
+                sub=q.edit_message_text.call_args.kwargs["reply_markup"]
+                self.assertIn(panel.CONFIG_CATEGORIES[category][0],q.edit_message_text.call_args.args[0])
+                self.assert_target((None,sub),f"cfg:open:{CID}")
+                for row in sub.inline_keyboard:
+                    for b in row:
+                        key=panel._config_button_key(b)
+                        if key in old:
+                            self.assertNotIn(key,found)
+                            found.add(key)
+                            self.assertLessEqual(len(b.callback_data.encode()),64)
+                            self.assertTrue(any(h.pattern is None or h.pattern.match(b.callback_data)
+                                                for h in self.app.handlers[0] if isinstance(h,CallbackQueryHandler)))
+                self.assert_target((None,sub),f"cfg:close:{CID}")
+                await self.click(f"cfg:open:{CID}",chat=chat)
+            self.assertEqual(found,old)
+            q=await self.click(f"cfg:detail:{CID}",chat=chat)
+            detail=q.edit_message_text.call_args.args[0]
+            for term in ("今日 CAS 请求","首句审核","重新入群审核","编辑与会话保护",
+                         "重启恢复","验证通过","当前引擎","今日 Token","审计日志","群主题"):
+                self.assertIn(term,detail)
+            self.assert_target((None,q.edit_message_text.call_args.kwargs["reply_markup"]),f"cfg:open:{CID}")
+            root=await self.click(f"cfg:open:{CID}",chat=chat)
+            private_back=any(c=="nav:private" for _,c in self.callbacks((None,root.edit_message_text.call_args.kwargs["reply_markup"])))
+            self.assertEqual(private_back,private)
+
+    async def test_category_toggle_and_back_preserve_real_state_and_scope(self):
+        for category,action,field in (("review","vision","vision_enabled"),("security","flood","anti_flood"),
+                                      ("audit","service","clean_service_msgs")):
+            previous=getattr(self.engine.get_group_settings(CID),field)
+            untouched=getattr(self.engine.get_group_settings(OTHER),field)
+            q=await self.click(f"cfg:{action}:{CID}",chat=Chat(1,"private"))
+            self.assertNotEqual(getattr(self.engine.get_group_settings(CID),field),previous)
+            self.assertEqual(getattr(self.engine.get_group_settings(OTHER),field),untouched)
+            self.assertIn(panel.CONFIG_CATEGORIES[category][0],q.edit_message_text.call_args.args[0])
+            self.assert_target((None,q.edit_message_text.call_args.kwargs["reply_markup"]),f"cfg:open:{CID}")
+            q=await self.click(f"cfg:{action}:{CID}",chat=Chat(OTHER,"supergroup"))
+            q.edit_message_text.assert_not_awaited()
+            self.assertNotEqual(getattr(self.engine.get_group_settings(CID),field),previous)
+        original=self.db.addons.enabled(CID,"shop")
+        q=await self.click(f"cfg:community_shop:{CID}",chat=Chat(CID,"supergroup"))
+        self.assertEqual(self.db.addons.enabled(CID,"shop"),not original)
+        self.assertIn("娱乐与群运营",q.edit_message_text.call_args.args[0])
+        old_score=self.engine.get_group_settings(CID).spam_score
+        q=await self.click(f"cfg:score:{CID}",chat=Chat(CID,"supergroup"))
+        self.assertNotEqual(self.engine.get_group_settings(CID).spam_score,old_score)
+        self.assertIn("管理面板",q.edit_message_text.call_args.args[0])
+        self.engine.set_admin_input_state(1,1,OTHER,"announce_template",101)
+        await self.click(f"cfg:cat_audit:{CID}")
+        self.assertEqual(self.engine.pending_admin_input[(1,1)].target_group_id,OTHER)
+        self.engine.set_admin_input_state(1,1,CID,"announce_template",101)
+        await self.click(f"cfg:cat_audit:{CID}")
+        self.assertNotIn((1,1),self.engine.pending_admin_input)
+
+    async def test_private_game_controls_and_module_permissions(self):
+        # Only live admins with the community module may edit games, even from
+        # the valid private root; wrong group/chat/member still denied.
+        self.engine.games.store.configure(CID,enabled=False)
+        self.engine.games.worlds.store.configure(CID,"lobby",False)
+        for prefix,op in (("games","toggle"),("worlds","enable")):
+            data=f"{prefix}:home:{CID}"
+            q=await self.click(data)
+            self.assert_target((None,q.edit_message_text.call_args.kwargs["reply_markup"]),f"cfg:cat_community:{CID}")
+            q=await self.click(data,chat=Chat(OTHER,"supergroup"));q.edit_message_text.assert_not_awaited()
+            q=await self.click(data,chat=Chat(2,"private"));q.edit_message_text.assert_not_awaited()
+            q=await self.click(data,uid=2);q.edit_message_text.assert_not_awaited()
+            q=await self.click(f"{prefix}:{op}:{CID}")
+            q.edit_message_text.assert_awaited_once()
+        self.assertTrue(self.engine.games.store.settings(CID)[0])
+        self.assertTrue(self.engine.games.worlds.store.settings(CID)[0])
+        async def member(cid,uid):
+            return NS(user=NS(id=uid,is_bot=False),status="creator" if uid==1 else "administrator",
+                      can_delete_messages=True,can_restrict_members=True)
+        self.bot.get_chat_member.side_effect=member
+        self.db.module_roles.set_enabled(CID,True)
+        self.db.module_roles.set_role(CID,2,"review",True)
+        q=await self.click(f"cfg:cat_community:{CID}",uid=2)
+        q.edit_message_text.assert_awaited_once()  # category itself is navigation
+        q=await self.click(f"games:toggle:{CID}",uid=2)
+        q.edit_message_text.assert_not_awaited()
+        self.assertTrue(self.engine.games.store.settings(CID)[0])
+        self.db.module_roles.set_role(CID,2,"community",True)
+        q=await self.click(f"games:toggle:{CID}",uid=2)
+        q.edit_message_text.assert_awaited_once()
+        self.assertFalse(self.engine.games.store.settings(CID)[0])
+        q=await self.click(f"cfg:mode:{CID}",uid=2)
+        q.edit_message_text.assert_not_awaited()  # category access never grants config rights
+        q=await self.click(f"cfg:cat_review:{CID}",uid=3,chat=Chat(4,"private"))
+        q.edit_message_text.assert_not_awaited()
+
     async def test_community_back_real_callback_clears_only_same_group_draft(self):
         actor=1;key=(actor,actor)
         self.ext.pending[key]=InputDraft("0123456789ab","resources","resource",CID,actor,actor,None,777,time.monotonic()+60,0)

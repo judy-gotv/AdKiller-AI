@@ -105,8 +105,9 @@ class TestAppeals(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("测试群", msg.reply_text.await_args.args[0])
 
     async def test_log_menu_assigns_live_admin_by_username_and_id_and_toggles(self):
-        text, buttons = build_panel_view(self.engine, self.gs)
+        text, _ = build_panel_view(self.engine, self.gs)
         self.assertIn("全自动封禁并踢出", text)
+        _, buttons = build_panel_view(self.engine,self.gs,page="audit")
         self.assertTrue(any(b.text == "📬 私聊日志设置 ▸" for row in buttons.inline_keyboard for b in row))
         assign = self.cb("cfg:log_assign:-1001", uid=999, dm=False)
         await handle_callback(NS(callback_query=assign), self.ctx)

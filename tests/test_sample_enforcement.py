@@ -301,7 +301,7 @@ class SampleTests(unittest.IsolatedAsyncioTestCase):
     async def test_panel_switch_and_record_view(self):
         from adkiller.panel import build_panel_view, handle_callback
         await self.s.review(self.bot,self.msg,99)
-        _, keyboard=build_panel_view(self.engine,self.engine.get_group_settings(self.group.id))
+        _, keyboard=build_panel_view(self.engine,self.engine.get_group_settings(self.group.id),page="audit")
         self.assertTrue(any((b.callback_data or "").startswith("cfg:sample_menu:") for row in keyboard.inline_keyboard for b in row))
         query=NS(data=f"cfg:sample_menu:{self.group.id}",from_user=self.admin,
                  message=NS(chat=self.group,message_id=999),answer=AsyncMock(),edit_message_text=AsyncMock())

@@ -13,7 +13,7 @@ from adkiller.config import AppConfig
 from adkiller.guard import GuardEngine
 from adkiller.llm import UniversalAIClient
 from adkiller.main import _post_init, _post_shutdown, build_application
-from adkiller.panel import build_panel_view
+from adkiller.panel import CONFIG_CATEGORIES, build_panel_view
 from adkiller.storage import Storage
 
 
@@ -57,7 +57,7 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
 
     async def test_management_panel_buttons_reach_the_expected_handlers(self):
         gs = self.engine.get_group_settings(self.group.id, "Testing")
-        _, keyboard = build_panel_view(self.engine, gs)
+        views = [build_panel_view(self.engine,gs,page=k)[1] for k in CONFIG_CATEGORIES]
         for action, expected in {
             "mv22:": "handle_panel",
             "wb:": "handle_workbench_callback",
@@ -70,6 +70,7 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
             with self.subTest(action=action):
                 options = [
                     b.callback_data
+                    for keyboard in views
                     for row in keyboard.inline_keyboard
                     for b in row
                     if b.callback_data and b.callback_data.startswith(action)
@@ -83,7 +84,7 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
         from adkiller.appeal_panel import build_view
         cid = self.group.id
         gs = self.engine.get_group_settings(cid, "Testing")
-        _, group = build_panel_view(self.engine, gs)
+        group_by_page={k:build_panel_view(self.engine,gs,page=k)[1] for k in CONFIG_CATEGORIES}
         _, dashboard = build_start_dashboard(self.engine, self.user.id)
         _, ai_config = build_ai_config_view(self.engine)
         _, budget = build_budget_view(self.engine, gs)
@@ -97,7 +98,7 @@ class V22HandlerGraph(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(len(value.encode()), 64)
                 self.assertEqual(self.callback_target(value), expected)
         for prefix in ("cfg:budget_menu:", "cfg:appeal_menu:", "cfg:sample_menu:"):
-            assert_route(group, prefix, "handle_callback")
+            assert_route(group_by_page["ops" if prefix=="cfg:budget_menu:" else "audit"], prefix, "handle_callback")
         assert_route(dashboard, "sample:queue:", "handle_sample_callback")
         assert_route(ai_config, "aiconf:backup", "handle_callback")
         assert_route(budget, "cfg:budget_", "handle_callback")

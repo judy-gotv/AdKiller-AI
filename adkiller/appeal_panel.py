@@ -57,7 +57,7 @@ def build_view(engine, cid, notice=""):
         [_button("设置提醒时限", "appeal_delay", cid),
          _button("设置提醒间隔", "appeal_cooldown", cid)],
         [_button("📋 待处理申诉", "appeal_pending_0", cid)],
-        [_button("⬅️ 返回管理面板", "open", cid)],
+        [_button("⬅️ 日志与申诉", "cat_audit", cid), _button("主面板", "open", cid)],
     ]
     return text, InlineKeyboardMarkup(rows)
 

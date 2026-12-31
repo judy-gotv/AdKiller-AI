@@ -203,7 +203,8 @@ def view(engine, cid, notice=""):
             + (f"\n\n{notice}" if notice else ""), InlineKeyboardMarkup([
                 [InlineKeyboardButton("关闭并清除诊断记录" if enabled else "开启诊断记录",
                                       callback_data=f"cfg:diagnosis_toggle:{cid}")],
-                [InlineKeyboardButton("返回主面板",callback_data=f"cfg:open:{cid}")]
+                [InlineKeyboardButton("⬅️ 日志与申诉",callback_data=f"cfg:cat_audit:{cid}"),
+                 InlineKeyboardButton("主面板",callback_data=f"cfg:open:{cid}")]
             ]))
 
 

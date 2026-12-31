@@ -308,7 +308,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("验证通过",q.answer.call_args.args[0])
         bot.ban_chat_member.assert_not_called()
         self.assertEqual(bot.restrict_chat_member.await_count,2)
-        text,_=build_panel_view(engine,group)
+        text,_=build_panel_view(engine,group,page="detail")
         self.assertIn("重启恢复 0",text)
         self.assertIn("验证通过 1",text)
 

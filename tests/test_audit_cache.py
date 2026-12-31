@@ -233,7 +233,7 @@ class AuditCacheTests(unittest.IsolatedAsyncioTestCase):
     async def test_panel_permission_and_manual_invalidation_is_group_local(self):
         self.engine.spam_cache.remember(self.fp(A), 99, "旧A")
         self.engine.spam_cache.remember(self.fp(B), 99, "旧B")
-        text, markup = build_panel_view(self.engine, self.engine.get_group_settings(A))
+        text, markup = build_panel_view(self.engine, self.engine.get_group_settings(A),page="ops")
         self.assertTrue(any(b.callback_data == f"cfg:cache_menu:{A}" for row in markup.inline_keyboard for b in row))
         old = self.engine.audit_cache_revision(A)
 

@@ -99,7 +99,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         self.bot.restrict_chat_member.assert_not_awaited()
 
     async def test_live_panel_and_persistent_dedup(self):
-        _, buttons = build_panel_view(self.engine,self.engine.get_group_settings(CID))
+        _, buttons = build_panel_view(self.engine,self.engine.get_group_settings(CID),page="audit")
         self.assertIn("cfg:imp_menu:-1001", [b.callback_data for row in buttons.inline_keyboard for b in row])
         self.assertFalse(self.engine.impersonation.route(CID).enabled)
         await self.post(100,"Ａlice Cｈen")

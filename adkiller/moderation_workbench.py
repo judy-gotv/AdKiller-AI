@@ -149,7 +149,8 @@ class Workbench:
             rows.append([_btn("待处理申诉", "appeals", cid, 0)])
         if review or appeal or config:
             rows.extend([[_btn("双人审批", "batches", cid)], [_btn("批量操作入口", "bulk", cid)]])
-        rows.append([InlineKeyboardButton("⬅️ 返回群设置", callback_data=f"cfg:open:{cid}")])
+        rows.append([InlineKeyboardButton("⬅️ 日志与申诉", callback_data=f"cfg:cat_audit:{cid}"),
+                     InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}")])
         return f"🛡 审核工作台 · {group.chat_title or cid}\n查看已授权模块；举报次数不会自动触发处罚。", _kb(rows)
 
     def build_reports(self, cid: int, offset: int):

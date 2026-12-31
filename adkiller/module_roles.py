@@ -145,7 +145,7 @@ async def message_allowed(engine, bot, msg, module, **rights):
 
 def cfg_module(action):
     """Unknown/new configuration actions default to general configuration (owner-only)."""
-    if action in {"open", "close"}:
+    if action in {"open", "close", "detail", "cat_review", "cat_security", "cat_audit", "cat_community", "cat_ops"}:
         return None
     if action.startswith("appeal_"):
         return "appeal"
@@ -194,7 +194,8 @@ def _home(store, cid, page=0, notice=""):
         [_btn("添加管理员（ID / @用户名）", "add", cid)],
         [_btn("关闭限制" if store.enabled(cid) else "启用限制",
               "offask" if store.enabled(cid) else "onask", cid)],
-        [InlineKeyboardButton("⬅️ 返回 /config", callback_data=f"cfg:open:{cid}")],
+        [InlineKeyboardButton("⬅️ 运维与权限", callback_data=f"cfg:cat_ops:{cid}"),
+         InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}")],
     ])
     lines.append(f"已分配 {len(users)} 位管理员 · 第 {page+1} 页（当前 Telegram 权限每次操作实时核验）")
     return "\n".join(lines), InlineKeyboardMarkup(rows)

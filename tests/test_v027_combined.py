@@ -50,7 +50,8 @@ class CombinedReliabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_all_new_panels_have_real_handlers(self):
         # Inspect actual shipped buttons, not an independent list or mocks.
-        group=build_panel_view(self.engine,self.gs)
+        group=build_panel_view(self.engine,self.gs,page="ops")
+        detail=build_panel_view(self.engine,self.gs,page="detail")
         dashboard=build_start_dashboard(self.engine,99)
         budget=build_budget_view(self.engine,self.gs)
         stats=build_stats_view(self.engine,view="overview")
@@ -67,8 +68,8 @@ class CombinedReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 for button in buttons:
                     self.assertLessEqual(len(button.encode()),64)
                     self.assertEqual(self.route(button),target)
-        self.assertIn("重新入群审核",group[0])
-        self.assertIn("编辑与会话保护",group[0])
+        self.assertIn("重新入群审核",detail[0])
+        self.assertIn("编辑与会话保护",detail[0])
 
     async def test_migration_new_side_with_all_generation_and_usage_tables(self):
         cid,new=self.old.id,self.new.id

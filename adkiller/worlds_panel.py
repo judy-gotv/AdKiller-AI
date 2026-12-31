@@ -44,7 +44,8 @@ def panel_view(service,cid,owner,notice=""):
         row=[btn(("✅ " if k in modes else "⏸ ")+label,"off" if k in modes else "on",cid,k)]
         if owner:row.append(btn("全服设置","admin",cid,k))
         rows.append(row)
-    rows.append([InlineKeyboardButton("返回群设置",callback_data=f"cfg:open:{cid}")])
+    rows.append([InlineKeyboardButton("⬅️ 娱乐与群运营",callback_data=f"cfg:cat_community:{cid}"),
+                 InlineKeyboardButton("主面板",callback_data=f"cfg:open:{cid}")])
     return "\n".join(lines),InlineKeyboardMarkup(rows)
 
 
@@ -68,8 +69,10 @@ async def callback(update,context):
     _,op,cid_s,*args=q.data.split(":")
     cid=int(cid_s);uid=q.from_user.id
     chat=getattr(q.message,"chat",None)
-    if not chat or chat.id!=cid or chat.type not in (ChatType.GROUP,ChatType.SUPERGROUP) or not engine.games.allowed_group(cid):
-        await q.answer("请在原群使用世界管理面板",show_alert=True);return
+    valid_chat=bool(chat and ((chat.id==cid and chat.type in (ChatType.GROUP,ChatType.SUPERGROUP))
+                              or (chat.type==ChatType.PRIVATE and chat.id==uid)))
+    if not valid_chat or getattr(q.from_user,"is_bot",False) or not engine.games.allowed_group(cid):
+        await q.answer("请在原群或本人私聊使用世界管理面板",show_alert=True);return
     member=await live_member(context.bot,cid,uid)
     if (not member or member.status not in {"creator","administrator"} or
         not (member.status=="creator" or getattr(member,"can_restrict_members",False)) or

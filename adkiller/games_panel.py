@@ -50,7 +50,8 @@ def panel_view(engine,cid,notice=""):
     rows.extend([[btn(("✅ " if v==seconds else "")+f"{v}秒","seconds",cid,str(v)) for v in TURN_SECONDS],
                  [btn("广东麻将胡牌及荣誉分规则","gd",cid)],
                  [btn("房间管理","rooms",cid)],
-                 [InlineKeyboardButton("返回管理面板",callback_data=f"cfg:open:{cid}")]])
+                 [InlineKeyboardButton("⬅️ 娱乐与群运营",callback_data=f"cfg:cat_community:{cid}"),
+                  InlineKeyboardButton("主面板",callback_data=f"cfg:open:{cid}")]])
     return "\n".join(lines),InlineKeyboardMarkup(rows)
 
 
@@ -95,9 +96,10 @@ async def handle_games_panel(update,context):
     suffix=data[3] if len(data)>3 else ""
     chat=getattr(q.message,"chat",None)
     uid=q.from_user.id
-    if (not chat or chat.id!=cid or chat.type not in (ChatType.GROUP,ChatType.SUPERGROUP)
-            or not engine.games.allowed_group(cid)):
-        await q.answer("请在原群管理棋牌大厅",show_alert=True)
+    valid_chat=bool(chat and ((chat.id==cid and chat.type in (ChatType.GROUP,ChatType.SUPERGROUP))
+                              or (chat.type==ChatType.PRIVATE and chat.id==uid)))
+    if not valid_chat or getattr(q.from_user,"is_bot",False) or not engine.games.allowed_group(cid):
+        await q.answer("请在原群或本人私聊管理棋牌大厅",show_alert=True)
         return
     from .module_roles import live_member
     member=await live_member(context.bot,cid,uid)

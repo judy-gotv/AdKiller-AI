@@ -273,7 +273,7 @@ class VisionConsistencyTests(unittest.IsolatedAsyncioTestCase):
         self.bot.ban_chat_member.assert_not_awaited()
 
     async def test_group_panel_permission_is_independent_of_provider_capability(self):
-        self.assertIn("备用：已通过识图自检", build_panel_view(self.engine,self.gs)[0])
+        self.assertIn("备用：已通过识图自检", build_panel_view(self.engine,self.gs,page="review")[0])
         self.assertIn("备用：已通过识图自检", build_start_dashboard(self.engine,99)[0])
         self.llm.backup_enabled = False
         query = NS(data=f"cfg:vision:{self.group.id}",from_user=self.admin,

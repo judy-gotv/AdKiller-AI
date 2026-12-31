@@ -308,7 +308,7 @@ class HandlerRateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未安全删除",row["result"])
 
     async def test_panel_toggle_real_admin_and_read_only_stats(self):
-        text, keyboard = build_panel_view(self.engine, self.gs)
+        text, keyboard = build_panel_view(self.engine, self.gs,page="ops")
         self.assertTrue(any("Telegram 限流处理" in b.text for row in keyboard.inline_keyboard for b in row))
         q = NS(data=f"cfg:rate_toggle:{self.group.id}", from_user=self.admin,
                message=NS(chat=self.group, message_id=100), answer=AsyncMock(),edit_message_text=AsyncMock())

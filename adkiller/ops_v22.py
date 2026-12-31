@@ -231,7 +231,8 @@ class OpsV22:
         ]
         if self.engine.is_owner(actor_id):
             rows.append([_button("💾 私有备份与校验", "backup", chat_id)])
-        rows.append([InlineKeyboardButton("⬅️ 返回群设置", callback_data=f"cfg:open:{chat_id}")])
+        rows.append([InlineKeyboardButton("⬅️ 运维与权限", callback_data=f"cfg:cat_ops:{chat_id}"),
+                     InlineKeyboardButton("主面板", callback_data=f"cfg:open:{chat_id}")])
         return f"⚙️ 运维工具 · {label}\n\n此面板仅在私聊内使用。", rows
 
     def _template_menu(self, chat_id: int, uid: int, notice: str = ""):

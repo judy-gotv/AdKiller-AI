@@ -99,7 +99,7 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_panel_toggle_and_private_query(self):
         self.eng.check_admin_perm=AsyncMock(return_value=True)
-        buttons=[b.callback_data for row in build_panel_view(self.eng,self.gs)[1].inline_keyboard for b in row]
+        buttons=[b.callback_data for row in build_panel_view(self.eng,self.gs,page="audit")[1].inline_keyboard for b in row]
         self.assertIn("cfg:diagnosis_menu:-1001",buttons)
         admin=User(999,"Admin",False)
         query=NS(data="cfg:diagnosis_toggle:-1001",from_user=admin,

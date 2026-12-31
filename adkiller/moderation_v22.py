@@ -522,7 +522,8 @@ def _home(engine, cid: int, bot, note: str = ""):
         rows.append([InlineKeyboardButton("私聊：审核样本测试", url=f"https://t.me/{bot.username}?start=mv22_{abs(cid)}")])
         rows.append([InlineKeyboardButton("私聊：阶梯处置回执", url=f"https://t.me/{bot.username}?start=mv22t_{abs(cid)}")])
         rows.append([InlineKeyboardButton("私聊：文本风险复核记录", url=f"https://t.me/{bot.username}?start=mv22x_{abs(cid)}")])
-    rows.append([InlineKeyboardButton("返回主面板", callback_data=f"cfg:open:{cid}")])
+    rows.append([InlineKeyboardButton("⬅️ 审核与识图", callback_data=f"cfg:cat_review:{cid}"),
+                 InlineKeyboardButton("主面板", callback_data=f"cfg:open:{cid}")])
     if not engine.llm.is_configured:
         outage = "未配置模型"
     elif not active:

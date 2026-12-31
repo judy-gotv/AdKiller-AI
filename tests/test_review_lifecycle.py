@@ -105,7 +105,7 @@ class ReviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.row()["clean_count"],self.row()["session_clean_count"]),(2,1))
         self.assertEqual(self.db.first_review_summary(-1001)["done"],2)
         self.assertEqual(self.db.review_lifecycle.summary(-1001)["session_resets"],1)
-        self.assertIn("已重新计入新人 1 次",build_panel_view(self.eng,self.gs)[0])
+        self.assertIn("已重新计入新人 1 次",build_panel_view(self.eng,self.gs,page="detail")[0])
         with Storage(self.path) as another:
             self.assertEqual(another.get_session_clean_count(-1001,500),1)
             self.assertEqual(another.get_clean_count(-1001,500),2)

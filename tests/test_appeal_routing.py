@@ -87,7 +87,7 @@ class AppealRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.ctx.application.bot_data["engine"] = self.engine
 
     async def test_private_panel_input_permissions_persistence_and_log_independence(self):
-        _, buttons = build_panel_view(self.engine,self.gs)
+        _, buttons = build_panel_view(self.engine,self.gs,page="audit")
         self.assertTrue(any(b.callback_data == f"cfg:appeal_menu:{self.CID}"
                             for row in buttons.inline_keyboard for b in row))
         await self.panel("appeal_menu", private=False)
