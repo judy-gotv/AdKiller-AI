@@ -203,7 +203,7 @@ class GameService:
         return True
 
     def url(self,cid,rid=None):
-        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"5",**({"room":rid} if rid else {})})
+        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"6",**({"room":rid} if rid else {})})
 
     def invite_url(self,cid,rid=None,*,private=False):
         return self.invites.link(cid,"games_"+str(-cid)+(("_"+rid) if rid else ""),private=private)

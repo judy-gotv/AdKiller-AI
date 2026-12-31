@@ -9,10 +9,11 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from telegram.constants import ChatType
 from telegram.error import TelegramError
 
+from .game_invites import ENTRY_TTLS, entry_ttl_label
 from .module_roles import module_allowed, live_member
 from .worlds_store import WORLD_KINDS
 
-PATTERN=r"^worlds:(?:home|enable|disable|on|off|admin|ask|confirm|invites|direct):-[1-9][0-9]{0,18}(?::[A-Za-z0-9_]{1,40}){0,2}$"
+PATTERN=r"^worlds:(?:home|enable|disable|on|off|admin|ask|confirm|invites|direct|entryttl):-[1-9][0-9]{0,18}(?::[A-Za-z0-9_]{1,40}){0,2}$"
 START=re.compile(r"worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?\Z")
 
 
@@ -34,6 +35,9 @@ def panel_view(service,cid,owner,notice=""):
     rows=[[btn("关闭本群世界大厅" if on else "开启本群世界大厅","disable" if on else "enable",cid)]]
     rows.extend([[btn("群内活动邀请卡："+("开启" if cards else "关闭"),"invites",cid)],
                  [btn("直开 Mini App："+("开启" if direct else "关闭"),"direct",cid)]])
+    ttl=service.games.invites.entry_ttl(cid)
+    lines.append("临时游戏入口： "+entry_ttl_label(ttl)+"（棋牌与世界共用；仅后续群内入口回复）")
+    rows.append([btn("🗑 入口自动清理："+entry_ttl_label(ttl),"entryttl",cid)])
     lines.append(service.games.invites.recent(cid,"world"))
     lines.append("直开状态："+("已验证 BotFather 主应用" if service.games.invites.direct(cid) else "备用私聊入口"))
     for k,(label,_) in WORLD_KINDS.items():
@@ -76,7 +80,16 @@ async def callback(update,context):
         await q.answer("全服设置仅机器人所有者可操作",show_alert=True);return
     notice="";now=time.time()
     try:
-        if op=="invites" and not args:
+        if op=="entryttl":
+            if not args:
+                current=s.games.invites.entry_ttl(cid)
+                text="🗑 临时游戏入口自动删除（本群共用）\n当前："+entry_ttl_label(current)+"\n仅影响之后 /games、/worlds 产生的普通入口回复，不清理历史消息、私聊、房间邀请卡或活动邀请卡。"
+                rows=[[btn(("✅ " if current==v else "")+entry_ttl_label(v),"entryttl",cid,str(v)) for v in ENTRY_TTLS[i:i+3]] for i in range(0,len(ENTRY_TTLS),3)]
+                rows.append([btn("返回世界大厅设置","home",cid)])
+                await q.answer();await q.edit_message_text(text,reply_markup=InlineKeyboardMarkup(rows));return
+            if len(args)!=1 or not args[0].isdigit() or int(args[0]) not in ENTRY_TTLS:raise ValueError("无效清理时间")
+            s.games.invites.set_entry_ttl(cid,int(args[0]));notice="✅ 入口自动清理已保存："+entry_ttl_label(int(args[0]))
+        elif op=="invites" and not args:
             old=s.games.invites.settings(cid)[1];s.games.invites.set(cid,"worlds",not old)
             notice="✅ 群内活动邀请卡已"+("关闭" if old else "开启")
         elif op=="direct" and not args:
@@ -140,16 +153,16 @@ async def cmd_worlds(update,context):
     cid=msg.chat.id
     if not s.games.allowed_group(cid) or not s.games.permit_entry(cid,user.id):return
     engine.mark_command_handled(cid,msg.message_id)
-    if not s.active(cid):await msg.reply_text("大型联机世界未开放，可联系管理员通过 /config 开启。");return
+    if not s.active(cid):await s.games.invites.reply_entry(msg,context.bot,"大型联机世界未开放，可联系管理员通过 /config 开启。");return
     if not await s.games.current_member(cid,user.id) or not s.active(cid):return
     if kind and not s.mode_active(cid,kind):
-        await msg.reply_text("本群未开放此世界。");return
+        await s.games.invites.reply_entry(msg,context.bot,"本群未开放此世界。");return
     if s.games.invites.settings(cid)[1]:
         queued=s.games.invites.queue_world(cid,kind or "all",user.id,getattr(msg,"message_thread_id",None),time.time())
         if queued:return
         # Repeated commands still offer a usable bounded link without reposting
         # the live status cards.
     link=s.invite_url(cid,kind)
-    if not link:await msg.reply_text("暂时无法生成私聊入口，请稍后重试");return
+    if not link:await s.games.invites.reply_entry(msg,context.bot,"暂时无法生成私聊入口，请稍后重试");return
     label=WORLD_KINDS[kind][0] if kind else "大型联机世界"
-    await msg.reply_text("🌏 免费"+label+"：进入可视化游戏。",reply_markup=InlineKeyboardMarkup(s.games.invites.buttons(cid,f"worlds_{-cid}"+(f"_{kind}" if kind else ""),"打开"+label)))
+    await s.games.invites.reply_entry(msg,context.bot,"🌏 免费"+label+"：进入可视化游戏。",reply_markup=InlineKeyboardMarkup(s.games.invites.buttons(cid,f"worlds_{-cid}"+(f"_{kind}" if kind else ""),"打开"+label)))

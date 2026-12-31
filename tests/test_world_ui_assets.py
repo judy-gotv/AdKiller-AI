@@ -39,10 +39,10 @@ class WorldUiAssets(unittest.TestCase):
         self.assertIn("async", self.doc.scripts[0])
         self.assertNotIn("defer", self.doc.scripts[0])
         self.assertEqual([s["src"] for s in self.doc.scripts[1:]],
-                         ["worlds.js?v=5"] + [f"world_{kind}.js?v=3" for kind in KINDS])
+                         ["worlds.js?v=6"] + [f"world_{kind}.js?v=6" for kind in KINDS])
         self.assertTrue(all("defer" in s for s in self.doc.scripts[1:]))
         self.assertEqual(self.doc.styles,
-                         ["worlds.css?v=3"] + [f"world_{kind}.css?v=3" for kind in KINDS])
+                         ["worlds.css?v=6"] + [f"world_{kind}.css?v=6" for kind in KINDS])
         self.assertEqual(len(set(self.doc.ids)), len(self.doc.ids))
         self.assertTrue(set(("boot", "gate", "lobby", "game", "world-list", "world-content", "notice",
                              "connection-text", "world-back", "world-refresh", "gate-retry")) <= set(self.doc.ids))

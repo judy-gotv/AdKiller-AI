@@ -10,9 +10,10 @@ from telegram.error import TelegramError
 
 from .games_store import KINDS, TURN_SECONDS
 from .group_migration import group_held
+from .game_invites import ENTRY_TTLS, entry_ttl_label
 from .module_roles import module_allowed
 
-PATTERN=r"^games:(?:home|toggle|mode|seconds|gd|gdrule|rooms|cancel|confirm|invites|direct):-[1-9][0-9]{0,18}(?::[a-z0-9_]{1,24})?$"
+PATTERN=r"^games:(?:home|toggle|mode|seconds|gd|gdrule|rooms|cancel|confirm|invites|direct|entryttl):-[1-9][0-9]{0,18}(?::[a-z0-9_]{1,24})?$"
 START=re.compile(r"games_([1-9][0-9]{0,18})(?:_([0-9a-f]{24}))?$")
 
 
@@ -40,6 +41,9 @@ def panel_view(engine,cid,notice=""):
     rows=[[btn("关闭大厅" if on else "开启大厅","toggle",cid)]]
     rows.extend([[btn("群内房间邀请卡："+("开启" if room_cards else "关闭"),"invites",cid)],
                  [btn("直开 Mini App："+("开启" if direct else "关闭"),"direct",cid)]])
+    ttl=service.invites.entry_ttl(cid)
+    lines.append("临时游戏入口： "+entry_ttl_label(ttl)+"（棋牌与世界共用；仅后续群内入口回复）")
+    rows.append([btn("🗑 入口自动清理："+entry_ttl_label(ttl),"entryttl",cid)])
     lines.append(service.invites.recent(cid,"room"))
     lines.append("直开状态："+("已验证 BotFather 主应用" if service.invites.direct(cid) else "备用私聊入口（直开需配置 BotFather）"))
     rows.extend([[btn(("✅ " if k in modes else "⏸ ")+v[0],"mode",cid,k)] for k,v in KINDS.items()])
@@ -105,7 +109,17 @@ async def handle_games_panel(update,context):
         return
     store=engine.games.store
     notice=""
-    if op=="invites":
+    if op=="entryttl":
+        if not suffix:
+            current=engine.games.invites.entry_ttl(cid)
+            text="🗑 临时游戏入口自动删除（本群共用）\n当前："+entry_ttl_label(current)+"\n仅影响之后 /games、/worlds 产生的普通入口回复，不清理历史消息、私聊、房间邀请卡或活动邀请卡。"
+            rows=[[btn(("✅ " if current==v else "")+entry_ttl_label(v),"entryttl",cid,str(v)) for v in ENTRY_TTLS[i:i+3]] for i in range(0,len(ENTRY_TTLS),3)]
+            rows.append([btn("返回","home",cid)])
+            await q.answer();await q.edit_message_text(text,reply_markup=InlineKeyboardMarkup(rows));return
+        if not suffix.isdigit() or int(suffix) not in ENTRY_TTLS:
+            await q.answer("无效清理时间",show_alert=True);return
+        engine.games.invites.set_entry_ttl(cid,int(suffix));notice="✅ 入口自动清理已保存："+entry_ttl_label(int(suffix))
+    elif op=="invites":
         old=engine.games.invites.settings(cid)[0]
         engine.games.invites.set(cid,"rooms",not old)
         notice="✅ 群内房间邀请卡已"+("关闭" if old else "开启")
@@ -210,13 +224,13 @@ async def cmd_games(update,context):
     if not engine.games.permit_entry(cid,user.id):return
     engine.mark_command_handled(cid,msg.message_id)
     if not engine.games.active(cid):
-        await msg.reply_text("本群棋牌大厅未开放。管理员可通过 /config 设置。")
+        await engine.games.invites.reply_entry(msg,context.bot,"本群棋牌大厅未开放。管理员可通过 /config 设置。")
         return
     if not await engine.games.current_member(cid,user.id) or not engine.games.active(cid):
         return
     link=engine.games.invite_url(cid)
     if not link:
-        await msg.reply_text("无法生成机器人私聊入口，请稍后重试。")
+        await engine.games.invites.reply_entry(msg,context.bot,"无法生成机器人私聊入口，请稍后重试。")
         return
-    await msg.reply_text("🀄 进入本群免费棋牌大厅，选择创建或加入房间。",
+    await engine.games.invites.reply_entry(msg,context.bot,"🀄 进入本群免费棋牌大厅，选择创建或加入房间。",
                          reply_markup=InlineKeyboardMarkup(engine.games.invites.buttons(cid,f"games_{-cid}","打开棋牌大厅")))

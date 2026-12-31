@@ -214,4 +214,4 @@ class WorldService:
         return self.games.invites.link(cid,f"worlds_{-cid}"+(f"_{kind}" if kind in WORLD_KINDS else ""),private=private)
 
     def url(self,cid,kind=None):
-        return self.games.web_url+f"worlds/?chat={cid}&ui=5"+(f"&kind={kind}" if kind in WORLD_KINDS else "")
+        return self.games.web_url+f"worlds/?chat={cid}&ui=6"+(f"&kind={kind}" if kind in WORLD_KINDS else "")

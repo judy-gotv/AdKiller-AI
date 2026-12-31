@@ -1,4 +1,5 @@
 """Invitation cards use real SQLite/game engines; Telegram network is simulated."""
+import asyncio
 import tempfile
 import time
 import unittest
@@ -12,8 +13,8 @@ from adkiller.main import build_application
 from adkiller.storage import Storage
 from adkiller.games_store import KINDS
 from adkiller.worlds_store import WORLD_KINDS
-from adkiller.worlds_panel import cmd_worlds,worlds_start
-from adkiller.games_panel import handle_games_panel
+from adkiller.worlds_panel import cmd_worlds,worlds_start,callback as worlds_callback
+from adkiller.games_panel import handle_games_panel,cmd_games
 from adkiller.game_invites import GameInvites,card_name
 
 CID=-10076543
@@ -48,6 +49,56 @@ class InvitesTest(unittest.IsolatedAsyncioTestCase):
     async def click(self,uid,op):
         q=NS(data=f"games:{op}:{CID}",from_user=User(uid,"Fixture",False),message=NS(chat=Chat(CID,"supergroup")),answer=AsyncMock(),edit_message_text=AsyncMock())
         await handle_games_panel(NS(callback_query=q),self.ctx);return q
+    async def test_entry_cleanup_setting_and_restart_safe_exact_message(self):
+        self.addCleanup(self.engine.cancel_pending_delete_tasks)
+        self.bot.delete_message=AsyncMock()
+        self.assertEqual(self.cards.entry_ttl(CID),120)
+        async def click(handler,data,uid=1):
+            q=NS(data=data,from_user=User(uid,"Fixture",False),message=NS(chat=Chat(CID,"supergroup")),answer=AsyncMock(),edit_message_text=AsyncMock())
+            await handler(NS(callback_query=q),self.ctx);return q
+        q=await click(worlds_callback,f"worlds:entryttl:{CID}")
+        self.assertIn("临时游戏入口",q.edit_message_text.await_args.args[0])
+        grid=q.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertTrue(any(b.callback_data==f"worlds:home:{CID}" for row in grid for b in row))
+        await click(worlds_callback,f"worlds:entryttl:{CID}:300",uid=2)
+        self.assertEqual(self.cards.entry_ttl(CID),120)
+        q=await click(worlds_callback,f"worlds:entryttl:{CID}:300")
+        self.assertIn("已保存",q.answer.await_args.args[0])
+        self.assertEqual(self.cards.entry_ttl(CID),300)
+        self.assertEqual(self.cards.entry_ttl(OTHER),120)
+        await click(handle_games_panel,f"games:entryttl:{CID}:31")
+        self.assertEqual(self.cards.entry_ttl(CID),300)
+        now=time.time()
+        msg=NS(chat=Chat(CID,"supergroup"),message_id=11,sender_chat=None,reply_text=AsyncMock(return_value=NS(message_id=778)))
+        await cmd_worlds(NS(effective_user=User(1,"Fixture",False),message=msg),self.ctx)
+        self.assertFalse(msg.reply_text.call_args.kwargs["do_quote"])
+        pending=self.db.list_pending_deletes()
+        self.assertEqual([(c,m) for c,m,_ in pending],[(CID,778)])
+        self.assertGreaterEqual(pending[0][2],now+299)
+        self.engine.cancel_pending_delete_tasks()
+        await asyncio.sleep(0)
+        self.db.save_pending_delete(CID,778,time.time()-1)
+        await self.engine.restore_pending_deletes(self.bot)
+        await asyncio.sleep(.02)
+        self.bot.delete_message.assert_awaited_once_with(CID,778)
+        self.assertEqual(self.db.list_pending_deletes(),[])
+        await click(handle_games_panel,f"games:entryttl:{CID}:0")
+        self.assertEqual(self.cards.entry_ttl(CID),0)
+        msg.message_id=12;msg.reply_text.return_value=NS(message_id=779)
+        await cmd_games(NS(effective_user=User(1,"Fixture",False),message=msg),self.ctx)
+        self.assertFalse(msg.reply_text.call_args.kwargs["do_quote"])
+        self.assertEqual(self.db.list_pending_deletes(),[])
+        self.assertEqual(GameInvites(self.s).entry_ttl(CID),0)
+
+    async def test_entry_cleanup_old_schema_preserves_invite_settings(self):
+        with self.db.conn:
+            self.db.conn.execute("DROP TABLE game_invite_settings")
+            self.db.conn.execute("CREATE TABLE game_invite_settings(chat_id INTEGER PRIMARY KEY,rooms INTEGER NOT NULL DEFAULT 0,worlds INTEGER NOT NULL DEFAULT 0,direct INTEGER NOT NULL DEFAULT 0)")
+            self.db.conn.execute("INSERT INTO game_invite_settings VALUES(?,?,?,?)",(CID,1,0,1))
+        cards=GameInvites(self.s)
+        self.assertEqual(cards.settings(CID),(True,False,True))
+        self.assertEqual(cards.entry_ttl(CID),120)
+
     async def test_all_six_room_types_real_card_render_and_updates(self):
         self.cards.set(CID,"rooms",True)
         self.assertTrue(await self.cards.detect_main_app());self.cards.set(CID,"direct",True)
@@ -74,7 +125,7 @@ class InvitesTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已结束",self.bot.edit_message_text.call_args.kwargs["text"])
             self.assertEqual(self.rows()[0]["status"],"closed")
             self.bot.send_message.assert_awaited_once()
-    async def test_all_five_world_cards_and_shared_status_refresh(self):
+    async def test_all_eight_world_cards_and_shared_status_refresh(self):
         self.cards.set(CID,"worlds",True);self.cards.set(CID,"direct",True);await self.cards.detect_main_app()
         msg=NS(chat=Chat(CID,"supergroup"),message_id=11,sender_chat=None,message_thread_id=9,reply_text=AsyncMock())
         await cmd_worlds(NS(effective_user=User(1,"Fixture",False),message=msg),self.ctx)

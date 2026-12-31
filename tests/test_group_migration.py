@@ -195,15 +195,21 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
         ws=self.engine.games.worlds.store
         ws.configure(OLD,"lobby",True);ws.configure(OLD,"farm",True)
         ws.action("farm",BUYER,{"type":"join","role":"farm","revision":0},time.time())
+        for kind in ("parking","charging"):
+            ws.configure(OLD,kind,True)
+            ws.action(kind,BUYER,{"type":"join","revision":0},time.time())
+        parked_before={t:dict(self.db.conn.execute(f"SELECT * FROM {t} WHERE uid=?",(BUYER,)).fetchone()) for t in ("pk_player","ch_player")}
         self.engine.ops_v22.store.set_rollout("worlds","pilot")
         self.engine.ops_v22.store.set_group_flag(OLD,"worlds","admitted",True)
         before=dict(self.db.conn.execute("SELECT * FROM wf_player WHERE uid=?",(BUYER,)).fetchone())
         row=await self.stage();nonce=self.preview(row)
         await self.service.confirm(self.bot,nonce,OWNER)
         self.assertEqual(ws.settings(OLD),(False,set()))
-        self.assertEqual(ws.settings(NEW),(True,{"farm"}))
+        self.assertEqual(ws.settings(NEW),(True,{"farm","parking","charging"}))
         self.assertTrue(self.engine.ops_v22.store.enabled(NEW,"worlds"))
         self.assertEqual(dict(self.db.conn.execute("SELECT * FROM wf_player WHERE uid=?",(BUYER,)).fetchone()),before)
+        for t,expected in parked_before.items():
+            self.assertEqual(dict(self.db.conn.execute(f"SELECT * FROM {t} WHERE uid=?",(BUYER,)).fetchone()),expected)
 
     async def test_attendance_codes_are_source_bound_and_history_survives_move(self):
         s = self.engine.community_extensions.store

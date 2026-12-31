@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.3.4</h1>
+<h1 align="center">AI-智能广告杀手 v0.3.5</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -10,6 +10,14 @@
 </p>
 
 ---
+
+## v0.3.5 好友农场新界面 + 抢车位与抢充电桩
+
+- 好友农场采用明亮田园插画、桌面双栏和手机双列土地；选种→点击实地种植、收获/偷菜、可偷数、倒计时、仓库、订单、好友动态全基于真实服务器状态，保留现有数据与防作弊规则。
+- **同年回忆-抢车位**（`/worlds parking`）：双方确认好友后占空车位，服务器按分钟结算，8 小时自动收车；主人贴条分取本次收益 30%。奥拓→夏利→桑塔纳→宝马→兰博基尼，3→12 个车位，实际金币升级。
+- **抢充电桩**（`/worlds charging`）：独立好友、车辆、金币及车位存档，从老头乐升级到电动超跑，6 小时自动充满结算，站主拔枪罚款。两款均为免费游戏，无充值、现金、下注；独立群级开关与主人全服管理。
+- 群内游戏普通入口回复默认 2 分钟自动清理，在任一游戏大厅管理面板设置关闭/30秒/1–30分钟，定时跨重启恢复，不再引用已删除指令；实际房间及活动邀请卡保留独立生命周期。
+- 现共 6 款棋牌 + 8 款联机世界，继续复用原 Mini App、HTTPS 和 8787 端口；详见 [好友农场](docs/world-friendfarm.md) · [抢车位与抢充电桩](docs/world-parking.md)。
 
 ## v0.3.4 好友农场 · 田园偷菜
 
@@ -30,7 +38,7 @@
 ## v0.3.1 更新：11 款游戏统一群内邀请卡
 
 - 六款棋牌：新建好友房自动在原群发送真实邀请卡，房主、人数、规则、等待/满员/对局中/结束状态实时投影、更新同一消息，不重复刷屏。
-- 六款联机世界：`/worlds` 发布已开放世界的活动邀请卡，也可用 `/worlds farm|beast|chess|planet|island|friendfarm` 发布指定世界卡，显示实际活动和进度。
+- 八款联机世界：`/worlds` 发布已开放世界的活动邀请卡，也可用 `/worlds farm|beast|chess|planet|island|friendfarm|parking|charging` 发布指定世界卡，显示实际活动和进度。
 - 两个邀请卡独立群级开关，默认关闭；在 BotFather 设置 Main Mini App 后，通过群面板开启直开模式，一键进入指定牌桌（验证身份及空位后入座）或指定可视化世界，保留私聊入口。
 - 现有玩法、数据及查杀不变。详见 [群内邀请卡及 BotFather 配置](docs/game-invites.md)。
 
@@ -201,11 +209,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.4`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.5`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.4 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.4/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.5 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.5/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest

@@ -31,6 +31,12 @@ ICONS = dict(zip(KINDS, ("♠️", "🀄", "🀄", "♥️", "♣️", "♦️")
 WORLD_ICONS = dict(zip(WORLD_KINDS, ("🌾", "🧧", "♟️", "🪐", "☁️", "🥬", "🚙", "⚡")))
 WORLD_TTL = 86400
 PENDING_TTL = 90
+# Temporary group command responses only; active invitation cards have their own lifecycle.
+ENTRY_TTL_DEFAULT = 120
+ENTRY_TTLS = (0,30,60,120,300,600,1800)
+
+def entry_ttl_label(seconds):
+    return "不自动删除" if not seconds else f"{seconds}秒" if seconds<60 else f"{seconds//60}分钟"
 
 
 def card_name(name):
@@ -48,7 +54,8 @@ class GameInvites:
         self.conn.executescript("""
         CREATE TABLE IF NOT EXISTS game_invite_settings(
             chat_id INTEGER PRIMARY KEY, rooms INTEGER NOT NULL DEFAULT 0,
-            worlds INTEGER NOT NULL DEFAULT 0, direct INTEGER NOT NULL DEFAULT 0);
+            worlds INTEGER NOT NULL DEFAULT 0, direct INTEGER NOT NULL DEFAULT 0,
+            entry_ttl INTEGER NOT NULL DEFAULT 120);
         CREATE TABLE IF NOT EXISTS game_invite_cards(
             chat_id INTEGER NOT NULL, card_key TEXT NOT NULL, kind TEXT NOT NULL,
             subject TEXT NOT NULL, requested_by INTEGER NOT NULL, thread_id INTEGER,
@@ -60,6 +67,8 @@ class GameInvites:
         # A send interrupted after the remote call may have succeeded. Never
         # recreate a group message without a verified message ID.
         with self.conn:
+            if "entry_ttl" not in {r[1] for r in self.conn.execute("PRAGMA table_info(game_invite_settings)")}:
+                self.conn.execute("ALTER TABLE game_invite_settings ADD COLUMN entry_ttl INTEGER NOT NULL DEFAULT 120")
             self.conn.execute("UPDATE game_invite_cards SET status='unknown' WHERE status='sending'")
 
     def settings(self,cid):
@@ -72,6 +81,28 @@ class GameInvites:
         with self.conn:
             self.conn.execute("INSERT OR IGNORE INTO game_invite_settings(chat_id) VALUES(?)",(cid,))
             self.conn.execute(f"UPDATE game_invite_settings SET {key}=? WHERE chat_id=?",(int(enabled),cid))
+
+    def entry_ttl(self,cid):
+        row=self.conn.execute("SELECT entry_ttl FROM game_invite_settings WHERE chat_id=?",(cid,)).fetchone()
+        return int(row[0]) if row and row[0] in ENTRY_TTLS else ENTRY_TTL_DEFAULT
+
+    def set_entry_ttl(self,cid,seconds):
+        if type(cid) is not int or cid>=0 or type(seconds) is not int or seconds not in ENTRY_TTLS:
+            raise ValueError("无效入口消息清理时间")
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO game_invite_settings(chat_id) VALUES(?)",(cid,))
+            self.conn.execute("UPDATE game_invite_settings SET entry_ttl=? WHERE chat_id=?",(seconds,cid))
+
+    async def reply_entry(self,msg,bot,text,**kwargs):
+        # No reply quote: the originating command may already be removed by
+        # moderation. Persist only the exact bot-authored message ID returned.
+        cid=msg.chat.id
+        sent=await msg.reply_text(text,do_quote=False,**kwargs)
+        ttl=self.entry_ttl(cid)
+        mid=getattr(sent,"message_id",None)
+        if ttl>0 and type(mid) is int and mid>0 and self.games.allowed_group(cid):
+            self.games.engine.schedule_auto_delete(bot,cid,mid,ttl,persist=True)
+        return sent
 
     async def detect_main_app(self):
         try:

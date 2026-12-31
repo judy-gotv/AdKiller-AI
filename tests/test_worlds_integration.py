@@ -100,10 +100,10 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runner.cleanup)
         base=f'http://127.0.0.1:{runner.addresses[0][1]}/games/'
         async with ClientSession() as c:
-            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=5',await r.text())
+            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=6',await r.text())
             for k in WORLD_KINDS:
                 for ext in ('js','css'):
-                    async with c.get(base+f'worlds/world_{k}.{ext}?v=3') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
+                    async with c.get(base+f'worlds/world_{k}.{ext}?v=6') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
             async with c.get(base+'worlds/worlds.py') as r:self.assertEqual(r.status,404)
             for signature,expect in [('',401),(signed(8),400),(signed(1),200)]:
                 async with c.post(base+'api',json={'op':'world_lobby','chat_id':str(A)},headers={'X-Telegram-Init-Data':signature,'Origin':'https://game.example'}) as r:
@@ -111,14 +111,14 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
                     if expect==200:self.assertEqual(len(body['kinds']),8)
         msg=NS(chat=Chat(1,'private'),reply_text=AsyncMock());self.ctx.args=['worlds_'+str(-A)]
         await worlds_start(NS(message=msg,effective_user=User(1,'P',False)),self.ctx)
-        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=5')
+        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=6')
 
     async def test_schema_group_scope_and_existing_game_storage(self):
         self.enable(A,*WORLD_KINDS)
         names={r[0] for r in self.db.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
         self.assertIn('world_group_settings',SCOPED)
         for name in names:
-            if name.startswith(('wf_','beast_world_','wc_','wp_','wi_')):
+            if name.startswith(('wf_','beast_world_','wc_','wp_','wi_','pk_','ch_')):
                 self.assertIn(name,GLOBAL)
                 columns={r[1] for r in self.db.conn.execute('PRAGMA table_info('+name+')')}
                 self.assertFalse(columns&{'chat_id','chat','group_id','cid'})

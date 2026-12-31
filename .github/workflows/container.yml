@@ -76,7 +76,7 @@ jobs:
           if python -c 'from adkiller import __version__; import sys; sys.exit(0 if tuple(map(int, __version__.split("."))) >= (0,3,0) else 1)'; then
             test -s tests/browser_world_api.cjs
             node tests/browser_world_api.cjs
-            echo 'Five visual world games: real browser + local signed HTTP, cross-group state and actions passed.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Eight visual world games: real browser + local signed HTTP, cross-group state and actions passed.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Legacy source before v0.3.0: world games not included.' >> "$GITHUB_STEP_SUMMARY"
           fi

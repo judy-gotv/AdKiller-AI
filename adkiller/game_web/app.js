@@ -443,7 +443,7 @@
     const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?$/.exec(startParam);
     if(world){
       const target=new URL("worlds/",location.href);
-      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","5");
+      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","6");
       if(world[2])target.searchParams.set("kind",world[2]);
       const fragment=new URLSearchParams(String(location.hash||"").replace(/^#/,""));
       fragment.set("tgWebAppData",initData);target.hash=fragment.toString();

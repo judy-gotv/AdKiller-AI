@@ -41,7 +41,7 @@ function signed(uid,startParam) {
         }
         await r.fulfill({status:resp.status,headers,body:bytes});
       });
-      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=5')+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=6')+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
       if(directKind){
         await p.locator(`.${directKind}-world`).waitFor({timeout:12000});
         assert.equal(record.last.kind,directKind);return {p};
