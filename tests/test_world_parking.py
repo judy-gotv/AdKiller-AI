@@ -162,19 +162,20 @@ class ParkingTests(unittest.TestCase):
         self.store.admin("parking","parking_on",self.now)
         self.assertTrue(self.park(3,2,1))
 
-    def test_persistence_and_new_world_switch_defaults_off(self):
+    def test_persistence_and_default_open_world_switches(self):
         with tempfile.TemporaryDirectory() as td:
             c=sqlite3.connect(td+"/db");c.row_factory=sqlite3.Row
             s=WorldStore(c)
-            s.configure(-1001,"lobby",True);s.configure(-1001,"friendfarm",True)
-            self.assertEqual(s.settings(-1001),(True,{"friendfarm"}))
+            self.assertEqual(s.settings(-1001),(True,set(s.worlds)))
+            s.configure(-1001,"friendfarm",False)
+            self.assertEqual(s.settings(-1001),(True,set(s.worlds)-{"friendfarm"}))
             for uid in (1,2):s.action("parking",uid,{"type":"join","revision":0},self.now)
             v=lambda uid:s.view("parking",uid,self.now)
             act=lambda uid,op,**kw:s.action("parking",uid,{"type":op,"revision":v(uid)["revision"],**kw},self.now)
             act(1,"friend",code=v(2)["own"]["code"]);act(2,"accept",alias=v(1)["own"]["alias"])
             act(1,"visit",alias=v(2)["own"]["alias"]);act(1,"park",alias=v(2)["own"]["alias"],slot=1)
             c.close();c=sqlite3.connect(td+"/db");c.row_factory=sqlite3.Row;s=WorldStore(c)
-            self.assertEqual(s.settings(-1001),(True,{"friendfarm"}))
+            self.assertEqual(s.settings(-1001),(True,set(s.worlds)-{"friendfarm"}))
             v=s.view("parking",1,self.now+120)
             self.assertEqual(v["own"]["parking"]["gross"],4)
             self.assertEqual(v["own"]["parking"]["slot"],1)
