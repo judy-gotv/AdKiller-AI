@@ -37,15 +37,10 @@ async def main():
                           status="member" if cid in GROUPS and 1<=uid<=4 else "left")
         service.bot=Bot()
         service.web_url="https://game.example/games/"
-        engine.ops_v22.store.set_rollout("games","public")
+        # No game enablement or rollout changes; exercise installation defaults.
         for cid in GROUPS:
             engine.get_group_settings(cid,"Synthetic group")
-            db.games.configure(cid,enabled=True,seconds=90)
-            for kind in KINDS:db.games.configure(cid,kind=kind,kind_enabled=True)
-        engine.ops_v22.store.set_rollout("worlds","public")
-        for cid in GROUPS[:5]:
-            service.worlds.store.configure(cid,"lobby",True)
-            for kind in WORLD_KINDS:service.worlds.store.configure(cid,kind,True)
+            db.games.configure(cid,seconds=90)
         now=time.time()
         for kind,key in (("beast","start_training"),("chess","round"),("planet","start"),("farm","pace_fast")):
             service.worlds.store.admin(kind,key,now)

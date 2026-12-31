@@ -41,12 +41,10 @@ async def main():
         svc.bot=Bot()
         svc.web_url="https://offline.example/games/"
         engine.get_group_settings(CID,"Offline")
-        engine.ops_v22.store.set_rollout("games","public")
-        db.games.configure(CID,enabled=True)
-        for kind in KINDS:db.games.configure(CID,kind=kind,kind_enabled=True)
-        engine.ops_v22.store.set_rollout("worlds","public")
-        svc.worlds.store.configure(CID,"lobby",True)
-        for world in WORLD_KINDS:svc.worlds.store.configure(CID,world,True)
+        # Defaults alone admit all 14 games; no per-group setup.
+        assert db.games.settings(CID)==(True,set(KINDS),40)
+        assert svc.worlds.store.settings(CID)==(True,set(WORLD_KINDS))
+        assert engine.ops_v22.store.enabled(CID,"games") and engine.ops_v22.store.enabled(CID,"worlds")
         now=time.time()
         for world,key in (("beast","start_training"),("chess","round"),("planet","start")):
             svc.worlds.store.admin(world,key,now)
