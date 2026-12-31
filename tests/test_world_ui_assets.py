@@ -39,10 +39,10 @@ class WorldUiAssets(unittest.TestCase):
         self.assertIn("async", self.doc.scripts[0])
         self.assertNotIn("defer", self.doc.scripts[0])
         self.assertEqual([s["src"] for s in self.doc.scripts[1:]],
-                         ["worlds.js?v=6"] + [f"world_{kind}.js?v=6" for kind in KINDS])
+                         ["../invite.js?v=7","worlds.js?v=7"] + [f"world_{kind}.js?v=7" for kind in KINDS])
         self.assertTrue(all("defer" in s for s in self.doc.scripts[1:]))
         self.assertEqual(self.doc.styles,
-                         ["worlds.css?v=6"] + [f"world_{kind}.css?v=6" for kind in KINDS])
+                         ["worlds.css?v=7"] + [f"world_{kind}.css?v=7" for kind in KINDS])
         self.assertEqual(len(set(self.doc.ids)), len(self.doc.ids))
         self.assertTrue(set(("boot", "gate", "lobby", "game", "world-list", "world-content", "notice",
                              "connection-text", "world-back", "world-refresh", "gate-retry")) <= set(self.doc.ids))
@@ -56,7 +56,7 @@ class WorldUiAssets(unittest.TestCase):
         self.assertIn('"X-Telegram-Init-Data":initData', self.js)
         self.assertIn('body:JSON.stringify({op,chat_id:chatId,...fields})', self.js)
         self.assertIn('run("world_action",{kind,action:payload})', self.js)
-        self.assertIn("renderer(root,data.state,payload=>send(kind,payload))", self.js)
+        self.assertIn("renderer(root,data.state,payload=>send(kind,payload),data)", self.js)
         self.assertIn("busy||uncertain||blocked", self.js)
         self.assertIn("if(started)return", self.js)
         self.assertIn("document.hidden", self.js)

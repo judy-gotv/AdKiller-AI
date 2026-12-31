@@ -43,6 +43,56 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
     async def op(self,cid,uid,op,**data):
         return await self.games.dispatch({'op':op,'chat_id':str(cid),**data},uid,'Synthetic')
 
+    async def test_shareable_world_invites_and_private_fallback(self):
+        for kind in WORLD_KINDS:
+            data=await self.op(A,1,'world_view',kind=kind)
+            self.assertEqual(data['invite_url'],f'https://t.me/FixtureBot?start=worlds_{-A}_{kind}')
+            self.assertEqual(data['friend_invite_url'],'')
+            self.assertEqual(data['guild_invite_url'],'')
+        for kind in ('friendfarm','parking','charging'):
+            self.games.invites.main_available=True
+            self.games.invites.set(A,'direct',True)
+            first=await self.op(A,1,'world_action',kind=kind,action={'type':'join','revision':0})
+            code=first['state']['own'].get('invite') or first['state']['own']['code']
+            payload=f'worlds_{-A}_{kind}_f_{code}'
+            self.assertEqual(first['friend_invite_url'],f'https://t.me/FixtureBot?startapp={payload}')
+            self.assertLessEqual(len(payload),64)
+            msg=NS(chat=Chat(2,'private'),reply_text=AsyncMock())
+            self.ctx.args=[payload]
+            await worlds_start(NS(message=msg,effective_user=User(2,'P',False)),self.ctx)
+            url=msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url
+            self.assertEqual(url,f'https://game.example/games/worlds/?chat={A}&ui=7&kind={kind}&invite=f_{code}')
+            second=await self.op(A,2,'world_action',kind=kind,action={'type':'join','revision':0})
+            # No friendship on merely opening the invitation or creating a profile.
+            self.assertFalse(second['state']['friends'])
+            self.assertFalse(second['state']['requests'])
+            self.assertNotEqual(second['friend_invite_url'],first['friend_invite_url'])
+            current=await self.op(A,1,'world_view',kind=kind)
+            await self.op(A,1,'world_action',kind=kind,action={'type':'rotate_invite' if kind=='friendfarm' else 'rotate_code','revision':current['state']['revision']})
+            with self.assertRaises(ValueError):
+                await self.op(A,2,'world_action',kind=kind,action={'type':'friend','code':code,'revision':second['state']['revision']})
+            now=await self.op(A,1,'world_view',kind=kind)
+            new=now['state']['own'].get('invite') or now['state']['own']['code']
+            self.assertNotEqual(now['friend_invite_url'],first['friend_invite_url'])
+            requested=await self.op(A,2,'world_action',kind=kind,action={'type':'friend','code':new,'revision':second['state']['revision']})
+            self.assertFalse(requested['state']['friends'])
+            self.assertEqual(len(requested['state']['outgoing']),1)
+            received=await self.op(A,1,'world_view',kind=kind)
+            accepted=await self.op(A,1,'world_action',kind=kind,action={'type':'accept','alias':received['state']['requests'][0]['alias'],'revision':received['state']['revision']})
+            self.assertEqual(len(accepted['state']['friends']),1)
+        state=await self.op(A,1,'world_view',kind='friendfarm')
+        guild=await self.op(A,1,'world_action',kind='friendfarm',action={'type':'guild_create','revision':state['state']['revision']})
+        code=guild['state']['guild']['code']
+        self.assertEqual(guild['guild_invite_url'],f'https://t.me/FixtureBot?startapp=worlds_{-A}_friendfarm_g_{code}')
+        self.assertFalse((await self.op(A,2,'world_view',kind='friendfarm'))['guild_invite_url'])
+        s2=await self.op(A,2,'world_view',kind='friendfarm')
+        joined=await self.op(A,2,'world_action',kind='friendfarm',action={'type':'guild_join','code':code,'revision':s2['state']['revision']})
+        self.assertEqual(joined['state']['guild']['members'],2)
+        msg=NS(chat=Chat(2,'private'),reply_text=AsyncMock())
+        self.ctx.args=[f'worlds_{-A}_parking_g_{code}']
+        await worlds_start(NS(message=msg,effective_user=User(2,'P',False)),self.ctx)
+        self.assertNotIn('reply_markup',msg.reply_text.call_args.kwargs)
+
     async def test_worlds_default_open_and_cross_group_sharing(self):
         self.assertEqual({x["id"] for x in (await self.op(A,1,'world_lobby'))['kinds']},set(WORLD_KINDS))
         self.assertEqual({x["id"] for x in (await self.op(B,1,'world_lobby'))['kinds']},set(WORLD_KINDS))
@@ -103,10 +153,10 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runner.cleanup)
         base=f'http://127.0.0.1:{runner.addresses[0][1]}/games/'
         async with ClientSession() as c:
-            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=6',await r.text())
+            async with c.get(base+'worlds/') as r:self.assertEqual(r.status,200);self.assertIn('worlds.js?v=7',await r.text())
             for k in WORLD_KINDS:
                 for ext in ('js','css'):
-                    async with c.get(base+f'worlds/world_{k}.{ext}?v=6') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
+                    async with c.get(base+f'worlds/world_{k}.{ext}?v=7') as r:self.assertEqual(r.status,200);self.assertGreater(len(await r.read()),100)
             async with c.get(base+'worlds/worlds.py') as r:self.assertEqual(r.status,404)
             for signature,expect in [('',401),(signed(8),400),(signed(1),200)]:
                 async with c.post(base+'api',json={'op':'world_lobby','chat_id':str(A)},headers={'X-Telegram-Init-Data':signature,'Origin':'https://game.example'}) as r:
@@ -114,7 +164,7 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
                     if expect==200:self.assertEqual(len(body['kinds']),8)
         msg=NS(chat=Chat(1,'private'),reply_text=AsyncMock());self.ctx.args=['worlds_'+str(-A)]
         await worlds_start(NS(message=msg,effective_user=User(1,'P',False)),self.ctx)
-        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=6')
+        self.assertEqual(msg.reply_text.call_args.kwargs['reply_markup'].inline_keyboard[0][0].web_app.url,f'https://game.example/games/worlds/?chat={A}&ui=7')
 
     async def test_schema_group_scope_and_existing_game_storage(self):
         self.enable(A,*WORLD_KINDS)

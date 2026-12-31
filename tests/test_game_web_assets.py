@@ -10,8 +10,8 @@ WEB = Path(__file__).resolve().parents[1] / "adkiller" / "game_web"
 class WebAssetsTests(unittest.TestCase):
     def test_real_assets(self):
         html = (WEB / "index.html").read_text()
-        self.assertIn('src="app.js?v=6"', html)
-        self.assertIn('href="style.css?v=2"', html)
+        self.assertIn('src="app.js?v=7"', html)
+        self.assertIn('href="style.css?v=7"', html)
         self.assertIn('https://telegram.org/js/telegram-web-app.js', html)
         app = (WEB / "app.js").read_text()
         self.assertIn('X-Telegram-Init-Data', app)

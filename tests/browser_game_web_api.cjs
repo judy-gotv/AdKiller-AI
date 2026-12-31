@@ -30,6 +30,7 @@ function signed(uid,startParam) {
     async function prepareClient(uid,cid,rid,desktop=false,{sdkBlocked=false,rawInit=null}={}){
       const p=await browser.newPage({viewport:desktop?{width:1200,height:850}:{width:390,height:844}});
       p.on('pageerror',e=>errors.push(e.message));
+      await p.addInitScript(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>{window.__copiedInvite=v}}});});
       await p.route('https://telegram.org/js/telegram-web-app.js',r=>{
         if(sdkBlocked)return; // Deliberately never deliver the external script.
         return r.fulfill({contentType:'application/javascript',body:
@@ -91,6 +92,13 @@ function signed(uid,startParam) {
     await h.locator('.game').filter({has:h.getByRole('heading',{name:'斗地主',exact:true})}).getByRole('button',{name:'创建牌桌'}).click();
     await h.getByRole('button',{name:'开始游戏'}).waitFor();
     const invite=new URL(h.url()).searchParams.get('room');
+    await h.getByRole('button',{name:'复制邀请链接'}).click();
+    assert.equal(await h.evaluate(()=>window.__copiedInvite),'https://t.me/FixtureBot?startapp=games_10023456_'+invite);
+    await h.evaluate(()=>{window.Telegram.WebApp.openTelegramLink=v=>{window.__shareInvite=v}});
+    await h.getByRole('button',{name:'分享到群'}).click();
+    const chooser=new URL(await h.evaluate(()=>window.__shareInvite));
+    assert.equal(chooser.origin,'https://t.me');assert.equal(chooser.pathname,'/share/url');
+    assert.equal(chooser.searchParams.get('url'),'https://t.me/FixtureBot?startapp=games_10023456_'+invite);
     const direct=await prepareClient(2,null,null,false,{sdkBlocked:true,rawInit:signed(2,'games_10023456_'+invite)});
     await direct.getByText('等待玩家',{exact:true}).waitFor({timeout:10000});
     assert.equal(new URL(direct.url()).searchParams.get('room'),invite);

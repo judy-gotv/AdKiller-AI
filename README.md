@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="160" height="160" alt="AI-智能广告杀手 Logo" />
 </p>
 
-<h1 align="center">AI-智能广告杀手 v0.3.5</h1>
+<h1 align="center">AI-智能广告杀手 v0.3.6</h1>
 
 <p align="center">
   <strong>开源自托管的 Telegram AI 反广告机器人</strong><br/>
@@ -10,6 +10,12 @@
 </p>
 
 ---
+
+## v0.3.6 游戏邀请链接
+
+- 六款棋牌房间、八款联机世界统一支持复制 Telegram 邀请链接和分享至群聊；分享由玩家选择目标群，不自动刷屏。
+- 好友农场、抢车位、抢充电桩的个人好友邀请，以及好友农场公会邀请，可直达指定游戏并明确确认发送申请/加入公会，不再手输邀请码。原邀请码保留，刷新好友码后旧链接失效。
+- 本群启用直开与 BotFather Main Mini App 时，一键打开；否则经机器人私聊入口。仍验证签名、群成员身份及开关，好友需双方确认。无需改数据库、域名或端口。详见 [邀请链接使用说明](docs/game-invites.md)。
 
 ## v0.3.5 好友农场新界面 + 抢车位与抢充电桩
 
@@ -211,11 +217,11 @@ Dockerfile 内含 OCR 和二维码组件；识别不会打开二维码链接。�
 <a id="container-install"></a>
 ### 方式一：Docker 镜像部署（推荐）
 
-固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.5`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
+固定版本使用 `ghcr.io/judy-gotv/adkiller-ai:0.3.6`。正式镜像由 [GitHub Actions](https://github.com/judy-gotv/AdKiller-AI/actions/workflows/container.yml) 构建并校验，支持 `linux/amd64` 和 `linux/arm64`。Docker 会按宿主机架构选择镜像；可在 [GHCR 包页面](https://github.com/judy-gotv/AdKiller-AI/pkgs/container/adkiller-ai) 查看已发布标签和镜像摘要。
 
 总想拉取当前稳定版，可以用 `docker pull ghcr.io/judy-gotv/adkiller-ai:latest`（小写），并在新建容器时指定同名标签。恢复备份建议使用固定版本号，避免无意间升级数据库。拉取镜像不会自动更新正在运行的容器。
 
-以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.5 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.5/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
+以下示例用于**全新安装**。在独立目录准备 `.env`，可复制 [v0.3.6 的配置模板](https://github.com/judy-gotv/AdKiller-AI/blob/v0.3.6/.env.example)，填好 `TELEGRAM_BOT_TOKEN` 和 `OWNER_IDS`，再执行：
 
 ```bash
 docker pull ghcr.io/judy-gotv/adkiller-ai:latest

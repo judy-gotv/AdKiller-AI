@@ -25,7 +25,7 @@ function signed(uid,startParam) {
     });
     browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,headless:true,args:['--no-sandbox']});
     const errors=[];
-    async function client(uid,cid,desktop=false,directKind=null){
+    async function client(uid,cid,desktop=false,directKind=null,privateInvite=null){
       const p=await browser.newPage({viewport:desktop?{width:1100,height:900}:{width:390,height:844}});
       const record={last:null,action:null};p.on('pageerror',e=>errors.push(e.message));
       // No SDK network dependency; launch data in genuine signed test fragment.
@@ -41,10 +41,11 @@ function signed(uid,startParam) {
         }
         await r.fulfill({status:resp.status,headers,body:bytes});
       });
-      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=6')+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
+      await p.addInitScript(()=>{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.__copiedInvite=value}}});});
+      await p.goto('https://game.example/games/'+(directKind?'':'worlds/?chat='+cid+'&ui=7'+(privateInvite||''))+'#'+new URLSearchParams({tgWebAppData:signed(uid,directKind?'worlds_'+cid.slice(1)+'_'+directKind:undefined),tgWebAppPlatform:'tdesktop'}),{waitUntil:'commit'});
       if(directKind){
-        await p.locator(`.${directKind}-world`).waitFor({timeout:12000});
-        assert.equal(record.last.kind,directKind);return {p};
+        await p.locator(`.${directKind.split("_")[0]}-world`).waitFor({timeout:12000});
+        assert.equal(record.last.kind,directKind.split("_")[0]);return {p,record};
       }
       await p.locator('[data-world-kind="farm"]').waitFor({timeout:12000});
       assert.equal(await p.locator('#world-list button[data-world-kind]').count(),8);
@@ -138,6 +139,41 @@ function signed(uid,startParam) {
     await a.p.locator("#world-refresh").click();await a.p.getByRole("button",{name:/拔枪罚款/}).waitFor();
     await a.snap("charging");
     s=await a.act(a.p.getByRole("button",{name:/拔枪罚款/}));assert.equal(s.own.slots[0].occupied,false);
+    // Real copy buttons use server-generated links, not the raw code or auth data.
+    for(const kind of ["friendfarm","parking","charging"]){
+      await a.back();await a.open(kind);
+      const link=a.record.last.friend_invite_url;
+      await a.p.getByRole("button",{name:"复制好友邀请链接",exact:true}).click();
+      assert.equal(await a.p.evaluate(()=>window.__copiedInvite),link);
+      const payload=new URL(link).searchParams.get("startapp");
+      assert.match(payload,new RegExp("^worlds_"+CID.slice(1)+"_"+kind+"_f_[0-9a-f]{16}$"));
+      const invite=await client(3,CID,false,payload.split("_").slice(2).join("_"));
+      await invite.p.getByText("收到好友邀请",{exact:false}).waitFor();
+      assert.equal(invite.record.last.state.own,null);
+      const joinLabel={friendfarm:"创建我的农场",parking:"创建我的车库",charging:"创建我的充电站"}[kind];
+      await invite.p.getByRole("button",{name:joinLabel}).click();
+      await invite.p.getByRole("button",{name:"确认发送好友申请"}).waitFor();
+      assert.equal(invite.record.last.state.requests.length,0);
+      assert.equal(invite.record.last.state.outgoing.length,0);
+      await invite.p.getByRole("button",{name:"确认发送好友申请"}).click();
+      await invite.p.getByText("好友申请已保存",{exact:false}).waitFor();
+      assert.equal(invite.record.last.state.friends.length,0);
+      assert.equal(invite.record.last.state.outgoing.length,1);
+      await invite.p.close();
+      await a.p.locator("#world-refresh").click();
+      await a.p.getByRole("button",{name:/接受 /}).waitFor();
+      await a.act(a.p.getByRole("button",{name:/接受 /}));
+    }
+    await a.back();await a.open("friendfarm");
+    await a.act(a.p.getByRole("button",{name:"创建公会"}));
+    await a.p.getByRole("button",{name:"复制公会邀请链接"}).click();
+    const link=await a.p.evaluate(()=>window.__copiedInvite);
+    assert.equal(link,a.record.last.guild_invite_url);
+    const invite=await client(3,CID,false,new URL(link).searchParams.get("startapp").split("_").slice(2).join("_"));
+    await invite.p.getByRole("button",{name:"确认加入公会"}).click();
+    await invite.p.getByText("操作成功",{exact:false}).waitFor();
+    assert.equal(invite.record.last.state.guild.members,2);
+    await invite.p.close();
     assert.deepEqual(errors,[]);
     console.log('Eight visible world games: real signed HTTP, new Mini App without SDK, cross-group farm/beast/chess/planet/friendfarm, valid plot/raid/vote/terraform/island, nickname and mutual farm help actions, independent real parking and charging invitations and owner tickets, no page errors/mobile overflow.');
   } finally {if(browser)await browser.close();server.kill();}

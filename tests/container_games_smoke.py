@@ -84,7 +84,7 @@ async def main():
                     assert db.games.room(CID,rid)["revision"]>row["revision"]
                     db.games.cancel(db.games.room(CID,rid),time.time(),"offline smoke")
                     print("Offline game: "+kind+" OK",flush=True)
-                for asset in ("worlds/","worlds/worlds.js","worlds/worlds.css",*(f"worlds/world_{k}.{e}" for k in WORLD_KINDS for e in ("js","css"))):
+                for asset in ("invite.js","worlds/","worlds/worlds.js","worlds/worlds.css",*(f"worlds/world_{k}.{e}" for k in WORLD_KINDS for e in ("js","css"))):
                     async with client.get(base+asset) as response:
                         assert response.status==200 and len(await response.read())>100,asset
                 assert len((await op(1,"world_lobby"))["kinds"])==8

@@ -27,6 +27,13 @@ WORLD_KINDS = {
     "parking": ("同年回忆-抢车位", "好友空位、离线停车收益、贴条与车辆升级"),
     "charging": ("抢充电桩", "好友充电桩、离线充电奖励、拔枪罚款与电动车升级"),
 }
+WORLD_START = re.compile(r"worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?(?:_([fg])_([0-9a-f]{16}))?\Z")
+
+def valid_invite(kind, invite_type, code):
+    return (isinstance(code,str) and re.fullmatch(r"[0-9a-f]{16}",code) is not None
+            and (invite_type=="f" and kind in {"friendfarm","parking","charging"}
+                 or invite_type=="g" and kind=="friendfarm"))
+
 WORLD_GLOBAL_ACTION = re.compile(r"[A-Za-z0-9_]{1,40}\Z")
 
 
@@ -177,11 +184,19 @@ class WorldService:
             if not isinstance(kind,str) or not self.mode_active(cid,kind):
                 raise ValueError("本群未开放此世界")
             response["kind"]=kind
+            response["invite_url"]=self.invite_url(cid,kind)
             now=time.time()
             if op=="world_action":
                 response["state"],response["notice"]=self.store.action(kind,uid,data.get("action"),now,cid=cid)
             else:
                 response["state"]=self.store.view(kind,uid,now)
+            # Only the viewer's own invite codes, never another player's.
+            state=response["state"]
+            own=(state.get("own") or {}) if kind in {"friendfarm","parking","charging"} else {}
+            code=own.get("invite") if kind=="friendfarm" else own.get("code")
+            response["friend_invite_url"]=self.invite_url(cid,kind,invite_type="f",code=code) if valid_invite(kind,"f",code) else ""
+            guild_code=(state.get("guild") or {}).get("code") if kind=="friendfarm" else None
+            response["guild_invite_url"]=self.invite_url(cid,kind,invite_type="g",code=guild_code) if valid_invite(kind,"g",guild_code) else ""
         return response
 
     def tick(self,now):
@@ -212,8 +227,12 @@ class WorldService:
             except Exception:
                 logger.warning("Friend farm reminder unavailable")
 
-    def invite_url(self,cid,kind=None,*,private=False):
-        return self.games.invites.link(cid,f"worlds_{-cid}"+(f"_{kind}" if kind in WORLD_KINDS else ""),private=private)
+    def invite_url(self,cid,kind=None,*,private=False,invite_type=None,code=None):
+        payload=f"worlds_{-cid}"+(f"_{kind}" if kind in WORLD_KINDS else "")
+        if invite_type is not None:
+            if not valid_invite(kind,invite_type,code):return ""
+            payload+=f"_{invite_type}_{code}"
+        return self.games.invites.link(cid,payload,private=private)
 
-    def url(self,cid,kind=None):
-        return self.games.web_url+f"worlds/?chat={cid}&ui=6"+(f"&kind={kind}" if kind in WORLD_KINDS else "")
+    def url(self,cid,kind=None,invite_type=None,code=None):
+        return self.games.web_url+f"worlds/?chat={cid}&ui=7"+(f"&kind={kind}" if kind in WORLD_KINDS else "")+(f"&invite={invite_type}_{code}" if valid_invite(kind,invite_type,code) else "")

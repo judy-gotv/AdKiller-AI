@@ -144,3 +144,7 @@ footer { padding:22px 0 8px; font-size:.72rem; color:#8a9a90; text-align:center;
  .tile-pips { gap:1px; }
  .tile-pips.circles i { width:6px;height:6px;border-width:1.5px; }
 }
+
+/* Invitation controls can wrap without pushing the room title off narrow screens. */
+.room-controls { flex-wrap:wrap; justify-content:flex-end; min-width:0; }
+.room-header > div:first-child { flex-shrink:0; }

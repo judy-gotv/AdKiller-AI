@@ -103,3 +103,9 @@ h1,h2,h3,p { margin:0; overflow-wrap:anywhere; }
 .world-card-art.parking{background:linear-gradient(145deg,#6caab4,#edd9a2);color:#fff}
 
 .world-card-art.charging{background:linear-gradient(145deg,#173a6b,#15bfa1);color:#f7ff99}
+
+.world-invite{padding:10px 12px;margin:0 0 12px;border-radius:12px;background:var(--panel,#14253a);border:1px solid #55728a;color:#e7f3ff}
+.world-invite-actions,.world-invite-prompt{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.world-invite-prompt{margin-top:8px;border-top:1px solid #55728a;padding-top:8px}
+.world-invite-prompt p{flex:1 1 100%;margin:0}
+.world-invite-prompt b{flex:1 1 100%}

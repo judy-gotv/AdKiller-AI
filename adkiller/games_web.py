@@ -203,7 +203,7 @@ class GameService:
         return True
 
     def url(self,cid,rid=None):
-        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"6",**({"room":rid} if rid else {})})
+        return self.web_url+"?"+urlencode({"chat":str(cid),"ui":"7",**({"room":rid} if rid else {})})
 
     def invite_url(self,cid,rid=None,*,private=False):
         return self.invites.link(cid,"games_"+str(-cid)+(("_"+rid) if rid else ""),private=private)
@@ -352,11 +352,11 @@ class GameService:
         prefix=urlsplit(self.web_url).path or "/"
         async def static(request):
             key=request.match_info.get("asset","index.html")
-            if key not in {"index.html","app.js","style.css"}:
+            if key not in {"index.html","app.js","style.css","invite.js"}:
                 raise web.HTTPNotFound()
             return web.FileResponse(UI/key,headers=SECURITY_HEADERS)
         app.router.add_get(prefix,static)
-        app.router.add_get(prefix+"{asset:index.html|app.js|style.css}",static)
+        app.router.add_get(prefix+"{asset:index.html|app.js|style.css|invite.js}",static)
         world_assets={"worlds.js","worlds.css",*(f"world_{kind}.{ext}" for kind in WORLD_KINDS for ext in ("js","css"))}
         async def worlds_static(request):
             key=request.match_info.get("asset","worlds.html")
@@ -380,7 +380,7 @@ class GameService:
             port=int(getattr(self.engine.cfg,"games_web_port","8787"))
             if not 1<=port<=65535:
                 raise ValueError("无效棋牌端口")
-            if not all((UI/p).is_file() for p in ("index.html","app.js","style.css")):
+            if not all((UI/p).is_file() for p in ("index.html","app.js","style.css","invite.js")):
                 raise ValueError("棋牌静态文件缺失")
             runner=web.AppRunner(self.application(),access_log=None,shutdown_timeout=2)
             await runner.setup()

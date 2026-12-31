@@ -42,6 +42,10 @@ window.AdkillerWorlds = Object.create(null);
     return values.length===1 && values[0].length<=8192 ? values[0] : "";
   }
   let chatId=parseGroup(query.get("chat"));
+  const inviteMatch=/^([fg])_([0-9a-f]{16})$/.exec(query.get("invite")||"");
+  const inviteKind=query.get("kind");
+  let pendingInvite=inviteMatch&&((inviteMatch[1]==="f"&&["friendfarm","parking","charging"].includes(inviteKind))||(inviteMatch[1]==="g"&&inviteKind==="friendfarm"))
+    ? {kind:inviteKind,type:inviteMatch[1],code:inviteMatch[2]} : null;
   let section="boot";
   let activeKind="";
   let available=new Map();
@@ -185,6 +189,32 @@ window.AdkillerWorlds = Object.create(null);
     }
     show("lobby");
   }
+  function renderInvite(data,kind) {
+    const bar=$("world-invite");bar.replaceChildren();
+    const share=el("div","world-invite-actions");
+    const helper=window.AdkillerInvite;
+    helper.buttons(share,data.invite_url,"邀请你一起玩 "+kinds[kind][0],"world-button world-quiet",m=>notice(m),"复制游戏链接","分享游戏");
+    if(share.childNodes.length)bar.append(share);
+    if(pendingInvite?.kind===kind){
+      const invite=pendingInvite;
+      const guild=invite.type==="g";
+      const label=guild?"公会邀请":"好友邀请";
+      const row=el("div","world-invite-prompt");
+      row.append(el("b",null,"✉️ 收到"+label));
+      if(!data.state.own)row.append(el("p",null,"请先创建自己的游戏角色，再确认"+label+"。"));
+      else {
+        row.append(el("p",null,guild?"确认后加入此公会（须有空位）。":"确认发送好友申请，对方仍需同意。"));
+        const confirm=button(guild?"确认加入公会":"确认发送好友申请",async()=>{
+          const result=await send(kind,{type:guild?"guild_join":"friend",code:invite.code,revision:data.state.revision});
+          if(result){pendingInvite=null;renderInvite(result,kind);}
+        });
+        row.append(confirm);
+      }
+      row.append(button("忽略邀请",()=>{pendingInvite=null;renderInvite(data,kind)},"world-button world-quiet"));
+      bar.append(row);
+    }
+    bar.hidden=!bar.childNodes.length;
+  }
   function renderWorld(data,kind,force=false) {
     if(data.kind!==kind||!hasKind(kind)||!data.state||typeof data.state!=="object"||Array.isArray(data.state))
       throw new Error("游戏状态不完整，请返回大厅。");
@@ -202,11 +232,12 @@ window.AdkillerWorlds = Object.create(null);
       lastStateKey="";
       return;
     }
-    const stateKey=JSON.stringify(data.state);
+    const stateKey=JSON.stringify([data.state,data.invite_url,data.friend_invite_url,data.guild_invite_url]);
     if(!force&&sameKind&&lastStateKey===stateKey)return;
     root.replaceChildren();
     try{
-      renderer(root,data.state,payload=>send(kind,payload));
+      renderInvite(data,kind);
+      renderer(root,data.state,payload=>send(kind,payload),data);
       lastStateKey=stateKey;
     }catch(_){
       // Do not disclose malformed state or signed launch data in error reports.

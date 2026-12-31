@@ -5,7 +5,7 @@
   const coin=n=>Number(n).toLocaleString("zh-CN")+" 金币";
   const name=f=>f.nickname?f.nickname+" · "+f.alias.slice(-4):f.alias;
   const logName={park:"出发停车",visitor:"好友停车",recall:"自主收车",ticket:"被贴条，实收",fine:"贴条奖励",departed:"好友收车",expired:"到时自动结算",unfriended:"解除好友结算",upgrade:"换购车辆",expand:"扩建车位"};
-  window.AdkillerWorlds.parking=(root,state,send)=>{
+  window.AdkillerWorlds.parking=(root,state,send,links={})=>{
     const charging=state.mode==="charging";
     const t=(parking,modern)=>charging?modern:parking;
     const unit=t("车位","充电桩");
@@ -78,7 +78,7 @@
     }
     dealer.append(catalogue);
     const friends=panel(side,t("🤝 好友停车场","🤝 好友充电站"),"双方互相确认才允许访问。好友的空"+unit+"实时更新。");
-    if(!state.friends.length)friends.append(el("p","pk-muted","暂无好友；先交换下面的邀请码。"));
+    if(!state.friends.length)friends.append(el("p","pk-muted","暂无好友；复制下面的邀请链接分享到群。"));
     for(const f of state.friends){
       const row=el("div","pk-row");const who=el("div","pk-row-copy");who.append(el("strong",null,name(f)),el("small",null,f.free+" / "+f.slots+t(" 空位"," 空桩")));row.append(who,button(state.visit?.alias===f.alias?"正在访问":"访问 "+(f.nickname||f.alias),{type:"visit",alias:f.alias},state.visit?.alias===f.alias));
       const remove=button("解除好友",{type:"remove",alias:f.alias},false,"pk-btn pk-light");
@@ -87,6 +87,7 @@
     }
     const contacts=panel(side,"我的车友邀请","邀请码只分享给你愿意互相"+t("停车","充电")+"的好友。");
     const code=el("code","pk-code",p.code);contacts.append(code,button("刷新邀请码",{type:"rotate_code"},false,"pk-btn pk-light"));
+    window.AdkillerInvite.buttons(contacts,links.friend_invite_url,t("邀请你成为我的抢车位好友","邀请你成为我的抢充电桩好友"),"pk-btn",m=>{const n=document.getElementById("notice");n.textContent=m;n.hidden=false},"复制好友邀请链接","分享好友邀请");
     const inviteBox=el("input","pk-input");inviteBox.placeholder=t("对方停车邀请码","对方充电邀请码");inviteBox.maxLength=16;inviteBox.autocomplete="off";inviteBox.setAttribute("aria-label",t("对方停车邀请码","对方充电邀请码"));
     contacts.append(inviteBox,button("发送好友申请",()=>({type:"friend",code:inviteBox.value.trim()})));
     for(const f of state.requests){const row=el("div","pk-row");row.append(el("span",null,f.alias),button("接受 "+f.alias,{type:"accept",alias:f.alias}),button("拒绝",{type:"reject",alias:f.alias},false,"pk-btn pk-light"));contacts.append(row)}

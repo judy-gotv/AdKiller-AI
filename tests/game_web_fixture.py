@@ -41,6 +41,8 @@ async def main():
         for cid in GROUPS:
             engine.get_group_settings(cid,"Synthetic group")
             db.games.configure(cid,seconds=90)
+            service.invites.set(cid,"direct",True)
+        service.invites.main_available=True
         now=time.time()
         for kind,key in (("beast","start_training"),("chess","round"),("planet","start"),("farm","pace_fast")):
             service.worlds.store.admin(kind,key,now)

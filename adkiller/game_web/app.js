@@ -200,6 +200,7 @@
     $("room-id").textContent = "房间 "+data.id;
     $("room-phase").textContent = PHASES[data.phase] || str(data.phase);
     $("copy-room").textContent = data.invite_url ? "复制邀请链接" : "复制房间号";
+    $("share-room").hidden=!data.invite_url;
     $("leave-room").textContent = data.phase === "waiting" ? "离开房间" : "返回大厅";
     show("room");
     updateClock();
@@ -417,9 +418,9 @@
   });
   $("copy-room").addEventListener("click",async()=>{
     if(!room)return; const text=room.invite_url||room.id;
-    try {await navigator.clipboard.writeText(text);notice(room.invite_url?"邀请链接已复制":"房间号已复制");}
-    catch(_){notice((room.invite_url?"邀请链接：":"房间号：")+text,true);}
+    await window.AdkillerInvite.copy(text, m=>notice(m));
   });
+  $("share-room").addEventListener("click",()=>room?.invite_url&&window.AdkillerInvite.share(room.invite_url,"邀请你加入 "+kindLabel(room.kind)+" 牌桌"));
   $("clear-selection").addEventListener("click",()=>{selected.clear();for(const b of $("hand").querySelectorAll("button"))b.setAttribute("aria-pressed","false");updateActionButtons();});
   document.addEventListener("visibilitychange",()=>{if(!document.hidden){clearTimeout(pollTimer);poll();}});
   setInterval(updateClock,500);
@@ -440,11 +441,12 @@
     // start_param to the intended world/room, keeping initData in the fragment.
     // The server, not this routing hint, verifies membership and signature.
     const startParam=new URLSearchParams(initData).get("start_param")||"";
-    const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?$/.exec(startParam);
+    const world=/^worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?(?:_([fg])_([0-9a-f]{16}))?$/.exec(startParam);
     if(world){
       const target=new URL("worlds/",location.href);
-      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","6");
+      target.searchParams.set("chat","-"+world[1]);target.searchParams.set("ui","7");
       if(world[2])target.searchParams.set("kind",world[2]);
+      if(world[3])target.searchParams.set("invite",world[3]+"_"+world[4]);
       const fragment=new URLSearchParams(String(location.hash||"").replace(/^#/,""));
       fragment.set("tgWebAppData",initData);target.hash=fragment.toString();
       location.replace(target.href);return;

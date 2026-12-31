@@ -11,10 +11,10 @@ from telegram.error import TelegramError
 
 from .game_invites import ENTRY_TTLS, entry_ttl_label
 from .module_roles import module_allowed, live_member
-from .worlds_store import WORLD_KINDS
+from .worlds_store import WORLD_KINDS, WORLD_START, valid_invite
 
 PATTERN=r"^worlds:(?:home|enable|disable|on|off|admin|ask|confirm|invites|direct|entryttl):-[1-9][0-9]{0,18}(?::[A-Za-z0-9_]{1,40}){0,2}$"
-START=re.compile(r"worlds_([1-9][0-9]{0,18})(?:_(farm|beast|chess|planet|island|friendfarm|parking|charging))?\Z")
+START=WORLD_START
 
 
 def btn(label,op,cid,*args):
@@ -135,13 +135,15 @@ async def worlds_start(update,context):
     match=START.fullmatch(args[0]);s=context.application.bot_data["engine"].games.worlds
     if not match or not 0<int(match[1])<2**63:
         await msg.reply_text("无效世界入口，请从原群 /worlds 打开");return True
-    cid=-int(match[1]);kind=match[2]
+    cid=-int(match[1]);kind=match[2];invite_type=match[3];code=match[4]
+    if invite_type and not valid_invite(kind,invite_type,code):
+        await msg.reply_text("无效游戏邀请链接，请重新索取。");return True
     if not uid or uid.is_bot or not msg or msg.chat.type!=ChatType.PRIVATE or msg.chat.id!=uid.id:return True
     if not s.active(cid) or not await s.games.current_member(cid,uid.id) or not s.active(cid):
         await msg.reply_text("本群大型联机世界未开放，或无法确认成员身份。");return True
     if kind and not s.mode_active(cid,kind):
         await msg.reply_text("此世界暂未开放，请返回原群重试。");return True
-    await msg.reply_text("🌏 大型联机世界 · "+(WORLD_KINDS[kind][0] if kind else "选择免费可视化游戏"),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开"+(WORLD_KINDS[kind][0] if kind else "大型联机世界"),web_app=WebAppInfo(s.url(cid,kind)))]]));return True
+    await msg.reply_text("🌏 大型联机世界 · "+(WORLD_KINDS[kind][0] if kind else "选择免费可视化游戏"),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("打开"+(WORLD_KINDS[kind][0] if kind else "大型联机世界"),web_app=WebAppInfo(s.url(cid,kind,invite_type,code)))]]));return True
 
 
 async def cmd_worlds(update,context):
