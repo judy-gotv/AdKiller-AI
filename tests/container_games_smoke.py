@@ -43,7 +43,7 @@ async def main():
         engine.get_group_settings(CID,"Offline")
         engine.ops_v22.store.set_rollout("games","public")
         db.games.configure(CID,enabled=True)
-        for kind in KINDS:db.games.configure(CID,kind=kind)
+        for kind in KINDS:db.games.configure(CID,kind=kind,kind_enabled=True)
         engine.ops_v22.store.set_rollout("worlds","public")
         svc.worlds.store.configure(CID,"lobby",True)
         for world in WORLD_KINDS:svc.worlds.store.configure(CID,world,True)

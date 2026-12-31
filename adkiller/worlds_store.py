@@ -53,8 +53,10 @@ class WorldStore:
                        "chess":ChessWorld(conn), "planet":PlanetWorld(conn), "island":IslandWorld(conn), "friendfarm":FriendFarm(conn), "parking":ParkingWorld(conn), "charging":ChargingWorld(conn)}
 
     def settings(self, cid):
-        on = {r[0] for r in self.conn.execute("SELECT feature FROM world_group_settings WHERE chat_id=? AND enabled=1", (cid,))}
-        return "lobby" in on, on & WORLD_KINDS.keys()
+        # Absence follows the default-open policy; an explicit disabled entry
+        # still overrides it (including a lobby-wide pause).
+        off = {r[0] for r in self.conn.execute("SELECT feature FROM world_group_settings WHERE chat_id=? AND enabled=0", (cid,))}
+        return "lobby" not in off, set(WORLD_KINDS)-off
 
     def configure(self, cid, feature, enabled):
         if type(cid) is not int or not -2**63 < cid < 0 or feature not in {"lobby",*WORLD_KINDS} or type(enabled) is not bool:

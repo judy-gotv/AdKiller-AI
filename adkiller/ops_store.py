@@ -131,6 +131,14 @@ class OpsStore:
         )
         from .audit_cache import install_rollout_triggers
         install_rollout_triggers(conn)
+        # The owner's requested one-time release policy: games and worlds
+        # become publicly available to eligible groups. Preserve per-group
+        # pauses and every non-game rollout. Later owner choices persist.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv_meta'").fetchone():
+            with conn:
+                changed=conn.execute("INSERT OR IGNORE INTO kv_meta(key,value) VALUES('games_default_open_v035','1')").rowcount
+                if changed:
+                    conn.execute("UPDATE ops_rollouts SET mode='public' WHERE feature IN ('games','worlds')")
 
     def settings(self, chat_id: int) -> dict | None:
         return settings_for(self.conn, chat_id)
@@ -195,7 +203,7 @@ class OpsStore:
 
     def mode(self, feature: str) -> str:
         row = self.conn.execute("SELECT mode FROM ops_rollouts WHERE feature=?", (feature,)).fetchone()
-        return row[0] if row else "off"
+        return row[0] if row else ("public" if feature in {"games","worlds"} else "off")
 
     def set_rollout(self, feature: str, mode: str) -> None:
         if feature not in FEATURES or mode not in ROLLOUT_LABELS:

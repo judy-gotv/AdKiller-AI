@@ -59,6 +59,27 @@ class OpsStoreTests(unittest.TestCase):
         self.assertTrue(saved.enabled)
         self.assertFalse(self.storage.is_trusted(-22, 7))
 
+    def test_games_default_public_once_and_manual_overrides_persist(self):
+        for kind in ("games","worlds"):
+            self.assertTrue(self.store.enabled(-11,kind))
+        self.store.set_rollout("games","off")
+        self.store.set_group_flag(-11,"worlds","paused",True)
+        store=OpsStore(self.storage.conn)
+        self.assertFalse(store.enabled(-11,"games"))
+        self.assertFalse(store.enabled(-11,"worlds"))
+        self.assertTrue(store.enabled(-22,"worlds"))
+        self.assertFalse(store.enabled(-22,"community"))
+        # Rehearse a pre-v0.3.5 configured pilot/closed database.
+        self.storage.conn.execute("DELETE FROM kv_meta WHERE key='games_default_open_v035'")
+        self.store.set_rollout("worlds","pilot")
+        self.store.set_rollout("community","pilot")
+        store=OpsStore(self.storage.conn)
+        self.assertEqual(store.mode("games"),"public")
+        self.assertEqual(store.mode("worlds"),"public")
+        self.assertEqual(store.mode("community"),"pilot")
+        self.assertFalse(store.enabled(-11,"worlds"))
+        self.assertTrue(store.enabled(-22,"worlds"))
+
     def test_rollout_policy_fails_closed_and_honors_local_pause(self):
         self.assertFalse(self.store.enabled(-11, "community"))
         self.store.set_group_flag(-11, "community", "admitted", True)

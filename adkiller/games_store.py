@@ -46,8 +46,9 @@ class GamesStore:
         self.conn = conn
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS game_settings(
-            chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
-            modes TEXT NOT NULL DEFAULT '[]', seconds INTEGER NOT NULL DEFAULT 40);
+            chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
+            modes TEXT NOT NULL DEFAULT '[]', seconds INTEGER NOT NULL DEFAULT 40,
+            disabled_modes TEXT NOT NULL DEFAULT '[]');
         CREATE TABLE IF NOT EXISTS game_gd_rules(
             chat_id INTEGER PRIMARY KEY, rules TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS game_rooms(
@@ -66,28 +67,37 @@ class GamesStore:
             chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL, visible INTEGER NOT NULL,
             PRIMARY KEY(chat_id,user_id));
         """)
+        # v0.3.5: legacy rows kept only an enabled list; omissions could be
+        # unconfigured rather than explicitly disabled. New rows track opt-outs
+        # so subsequent game additions automatically start enabled.
+        with self.conn:
+            if "disabled_modes" not in {r[1] for r in self.conn.execute("PRAGMA table_info(game_settings)")}:
+                self.conn.execute("ALTER TABLE game_settings ADD COLUMN disabled_modes TEXT NOT NULL DEFAULT '[]'")
 
     def settings(self, cid):
         row = self.conn.execute("SELECT * FROM game_settings WHERE chat_id=?", (cid,)).fetchone()
-        return (False, set(), 40) if row is None else (
-            bool(row["enabled"]), set(json.loads(row["modes"])) & set(KINDS), row["seconds"])
+        return (True, set(KINDS), 40) if row is None else (
+            bool(row["enabled"]), set(KINDS)-set(json.loads(row["disabled_modes"])), row["seconds"])
 
-    def configure(self, cid, *, enabled=None, kind=None, seconds=None):
+    def configure(self, cid, *, enabled=None, kind=None, seconds=None, kind_enabled=None):
         if cid >= 0 or (kind is not None and kind not in KINDS) or (
-                seconds is not None and seconds not in TURN_SECONDS):
+                seconds is not None and seconds not in TURN_SECONDS) or (
+                kind_enabled is not None and (kind is None or type(kind_enabled) is not bool)):
             raise ValueError("无效设置")
         on, modes, delay = self.settings(cid)
         if kind is not None:
-            modes.symmetric_difference_update({kind})
+            if kind_enabled is None:modes.symmetric_difference_update({kind})
+            elif kind_enabled:modes.add(kind)
+            else:modes.discard(kind)
         if enabled is not None:
             on = bool(enabled)
         if seconds is not None:
             delay = seconds
         with self.conn:
-            self.conn.execute("""INSERT INTO game_settings VALUES(?,?,?,?)
+            self.conn.execute("""INSERT INTO game_settings(chat_id,enabled,modes,seconds,disabled_modes) VALUES(?,?,?,?,?)
                 ON CONFLICT(chat_id) DO UPDATE SET enabled=excluded.enabled,
-                modes=excluded.modes, seconds=excluded.seconds""",
-                (cid, on, encode(sorted(modes)), delay))
+                modes=excluded.modes, seconds=excluded.seconds, disabled_modes=excluded.disabled_modes""",
+                (cid, on, encode(sorted(modes)), delay, encode(sorted(set(KINDS)-modes))))
         return on, modes, delay
 
     def gd_rules(self,cid):

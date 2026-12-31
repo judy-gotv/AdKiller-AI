@@ -38,14 +38,17 @@ class WorldsIntegration(unittest.IsolatedAsyncioTestCase):
 
     def enable(self,cid,*modes):
         self.world.store.configure(cid,'lobby',True)
-        for k in modes:self.world.store.configure(cid,k,True)
+        for k in WORLD_KINDS:self.world.store.configure(cid,k,k in modes)
 
     async def op(self,cid,uid,op,**data):
         return await self.games.dispatch({'op':op,'chat_id':str(cid),**data},uid,'Synthetic')
 
-    async def test_worlds_default_off_and_cross_group_sharing(self):
+    async def test_worlds_default_open_and_cross_group_sharing(self):
+        self.assertEqual({x["id"] for x in (await self.op(A,1,'world_lobby'))['kinds']},set(WORLD_KINDS))
+        self.assertEqual({x["id"] for x in (await self.op(B,1,'world_lobby'))['kinds']},set(WORLD_KINDS))
         self.enable(A,'farm');self.enable(B,'farm')
-        self.engine.ops_v22.store.set_rollout('games','public')
+        self.games.store.configure(B,enabled=False)
+        self.engine.ops_v22.store.set_rollout('worlds','off')
         with self.assertRaises(ValueError):await self.op(A,1,'world_lobby')
         self.engine.ops_v22.store.set_rollout('worlds','pilot')
         self.engine.ops_v22.store.set_group_flag(A,'worlds','admitted',True)

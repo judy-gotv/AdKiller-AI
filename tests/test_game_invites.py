@@ -36,7 +36,7 @@ class InvitesTest(unittest.IsolatedAsyncioTestCase):
         for cid in (CID,OTHER):
             self.engine.get_group_settings(cid,"fixture")
             self.s.store.configure(cid,enabled=True)
-            for k in KINDS:self.s.store.configure(cid,kind=k)
+            for k in KINDS:self.s.store.configure(cid,kind=k,kind_enabled=True)
             self.s.worlds.store.configure(cid,"lobby",True)
             for k in WORLD_KINDS:self.s.worlds.store.configure(cid,k,True)
         self.engine.ops_v22.store.set_rollout("games","public")

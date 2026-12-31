@@ -41,7 +41,7 @@ async def main():
         for cid in GROUPS:
             engine.get_group_settings(cid,"Synthetic group")
             db.games.configure(cid,enabled=True,seconds=90)
-            for kind in KINDS:db.games.configure(cid,kind=kind)
+            for kind in KINDS:db.games.configure(cid,kind=kind,kind_enabled=True)
         engine.ops_v22.store.set_rollout("worlds","public")
         for cid in GROUPS[:5]:
             service.worlds.store.configure(cid,"lobby",True)

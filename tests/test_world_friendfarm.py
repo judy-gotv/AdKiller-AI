@@ -115,7 +115,7 @@ class FriendFarmTest(unittest.TestCase):
         import json
         from adkiller.games_store import GamesStore
         cards=GamesStore(self.conn);cid=-1001
-        cards.configure(cid,enabled=True,kind="paodekuai")
+        cards.configure(cid,enabled=True,kind="paodekuai",kind_enabled=True)
         r=cards.create(cid,1,"one","paodekuai",self.now)
         for uid in (2,3):r=cards.join(cid,r["id"],uid,str(uid),self.now)
         r=cards.start(cid,r["id"],1,r["revision"],self.now)

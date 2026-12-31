@@ -194,6 +194,7 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_world_group_settings_migrate_without_retargeting_global_players(self):
         ws=self.engine.games.worlds.store
         ws.configure(OLD,"lobby",True);ws.configure(OLD,"farm",True)
+        ws.configure(OLD,"chess",False)
         ws.action("farm",BUYER,{"type":"join","role":"farm","revision":0},time.time())
         for kind in ("parking","charging"):
             ws.configure(OLD,kind,True)
@@ -204,8 +205,9 @@ class GroupMigrationTests(unittest.IsolatedAsyncioTestCase):
         before=dict(self.db.conn.execute("SELECT * FROM wf_player WHERE uid=?",(BUYER,)).fetchone())
         row=await self.stage();nonce=self.preview(row)
         await self.service.confirm(self.bot,nonce,OWNER)
-        self.assertEqual(ws.settings(OLD),(False,set()))
-        self.assertEqual(ws.settings(NEW),(True,{"farm","parking","charging"}))
+        self.assertFalse(self.engine.games.allowed_group(OLD))
+        self.assertEqual(self.rows("world_group_settings",OLD),[])
+        self.assertEqual(ws.settings(NEW),(True,set(ws.worlds)-{"chess"}))
         self.assertTrue(self.engine.ops_v22.store.enabled(NEW,"worlds"))
         self.assertEqual(dict(self.db.conn.execute("SELECT * FROM wf_player WHERE uid=?",(BUYER,)).fetchone()),before)
         for t,expected in parked_before.items():

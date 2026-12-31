@@ -79,7 +79,7 @@ class GamesServiceTest(unittest.IsolatedAsyncioTestCase):
     def enable(self,cid=CID):
         self.engine.ops_v22.store.set_rollout("games","public")
         self.store.configure(cid,enabled=True)
-        for kind in KINDS:self.store.configure(cid,kind=kind)
+        for kind in KINDS:self.store.configure(cid,kind=kind,kind_enabled=True)
 
     async def op(self,uid,op,**fields):
         cid=fields.pop("cid",CID)
@@ -93,7 +93,12 @@ class GamesServiceTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.op(2,"start",room_id=r["id"],revision=r["revision"])
         return (await self.op(1,"start",room_id=r["id"],revision=r["revision"]))["room"]
 
-    async def test_default_off_permission_and_scope(self):
+    async def test_default_open_permission_and_scope(self):
+        self.assertEqual({x["id"] for x in (await self.op(1,"lobby"))["kinds"]},set(KINDS))
+        self.store.configure(CID,kind="landlord",kind_enabled=False)
+        self.assertNotIn("landlord",{x["id"] for x in (await self.op(1,"lobby"))["kinds"]})
+        self.store.configure(CID,kind="landlord",kind_enabled=True)
+        self.engine.ops_v22.store.set_rollout("games","off")
         with self.assertRaises(ValueError):await self.op(1,"lobby")
         self.enable()
         with self.assertRaises(ValueError):await self.op(8,"lobby")
@@ -103,6 +108,19 @@ class GamesServiceTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.op(5,"room",room_id=r["id"])
         self.store.configure(CID,enabled=False)
         with self.assertRaises(ValueError):await self.op(1,"room",room_id=r["id"])
+
+    async def test_legacy_cards_default_all_and_explicit_optouts_survive_restart(self):
+        from adkiller.games_store import GamesStore
+        with self.db.conn:
+            self.db.conn.execute("DROP TABLE game_settings")
+            self.db.conn.execute("CREATE TABLE game_settings(chat_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,modes TEXT NOT NULL DEFAULT '[]',seconds INTEGER NOT NULL DEFAULT 40)")
+            self.db.conn.execute("INSERT INTO game_settings VALUES(?,?,?,?)",(CID,1,'["landlord"]',90))
+            self.db.conn.execute("INSERT INTO game_settings VALUES(?,?,?,?)",(OTHER,0,'["sichuan"]',60))
+        store=GamesStore(self.db.conn)
+        self.assertEqual(store.settings(CID),(True,set(KINDS),90))
+        self.assertEqual(store.settings(OTHER),(False,set(KINDS),60))
+        store.configure(CID,kind="tractor",kind_enabled=False)
+        self.assertEqual(GamesStore(self.db.conn).settings(CID),(True,set(KINDS)-{"tractor"},90))
 
     async def test_six_engines_room_private_views_and_real_progress(self):
         self.enable()
