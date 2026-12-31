@@ -29,6 +29,30 @@ class FriendFarmTest(unittest.TestCase):
         with self.assertRaises(ValueError):self.a(1,"nickname",nickname="@spam.example")
         self.a(1,"nickname",nickname="")
         self.assertEqual(self.v(2)["friends"][0]["nickname"],"")
+    def test_dashboard_availability_activity_and_return_home(self):
+        self.f.admin("weather_rain",self.now)
+        self.friend(1,2);self.plant(2,0);self.plant(2,1)
+        self.assertEqual(self.v(1)["friends"][0]["stealable"],0)
+        self.assertEqual(self.v(2)["own"]["activity"][-1]["kind"],"plant")
+        self.now+=260000
+        v=self.v(1)["friends"][0]
+        self.assertEqual((v["mature"],v["stealable"]),(2,2))
+        visit=self.visit(1,2)
+        self.assertTrue(visit["plots"][0]["may_steal"])
+        before=self.v(1)["revision"]
+        self.a(1,"home")
+        self.assertIsNone(self.v(1)["visit"])
+        self.assertGreater(self.v(1)["revision"],before)
+        self.steal(1,2)
+        self.assertEqual(self.v(1)["friends"][0]["stealable"],0)
+        self.assertFalse(self.v(1)["visit"]["plots"][1]["may_steal"])
+        self.assertEqual(self.v(1)["own"]["activity"][-1]["kind"],"steal-out")
+        self.assertEqual(self.v(2)["own"]["notes"][-1]["kind"],"steal")
+        self.a(1,"safe",alias=self.v(2)["own"]["alias"])
+        self.now+=86400
+        self.assertTrue(self.v(1)["friends"][0]["protected"])
+        self.assertEqual(self.v(1)["friends"][0]["stealable"],0)
+
     def test_offline_time_and_revision(self):
         plot=self.plant(1);self.assertEqual(plot["ready"]-self.now,600)
         with self.assertRaises(ValueError):self.a(1,"harvest",slot=0,id=plot["id"])

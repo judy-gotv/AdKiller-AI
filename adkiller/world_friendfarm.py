@@ -110,6 +110,8 @@ class FriendFarm:
         return max(math.ceil(base/2),gross-plot["stolen"])
     def _note(self,p,label):
         p["notes"]=(p["notes"]+[label])[-24:]
+    def _activity(self,p,label):
+        p["activity"]=(p.get("activity",[])+[label])[-24:]
     def _friend(self,uid,alias):
         need(isinstance(alias,str) and len(alias)<=32,"无效好友")
         r=self.conn.execute("SELECT p.* FROM ff_player p JOIN ff_friend f ON ((f.a=? AND f.b=p.uid) OR (f.b=? AND f.a=p.uid)) WHERE f.accepted=1 AND p.alias=?",(uid,uid,alias)).fetchone()
@@ -154,17 +156,34 @@ class FriendFarm:
         if not r:return state|{"own":None}
         p=json.loads(r["data"])
         friends=[];requests=[];outgoing=[]
+        used_targets={x[0] for x in self.conn.execute("SELECT target FROM ff_steal WHERE actor=? AND day=?",(uid,d))}
+        # Summaries are computed only for accepted friends. Counts already respect
+        # protection, today's shared limit, per-target usage and guaranteed yield.
+        def availability(fr,fp):
+            protected=self._protected(fr["uid"],fp,r["alias"],p,now)
+            allowed=not protected and len(used_targets)<5 and fr["alias"] not in used_targets
+            mature=sum(now>=plot["ready"] for plot in fp["plots"].values())
+            stealable=sum(now>=plot["ready"] and self._stealable(plot)>0 for plot in fp["plots"].values()) if allowed else 0
+            return protected,allowed,mature,stealable
         for f in self.conn.execute("SELECT f.*,p.alias,p.uid FROM ff_friend f JOIN ff_player p ON p.uid=CASE WHEN f.a=? THEN f.b ELSE f.a END WHERE f.a=? OR f.b=? LIMIT 100",(uid,uid,uid)):
             info=dict(alias=f["alias"])
             if f["accepted"]:
-                fp=self._p(f["uid"]);friends.append(info|dict(nickname=fp.get("nickname",""),level=level(fp),stolen=fp["stolen"],victim=fp["victim"],safe=f["alias"] in p["safe"],guild=self._g_view(self._guild(f["uid"]),uid,now)))
+                fp=self._p(f["uid"])
+                protected,allowed,mature,stealable=availability(f,fp)
+                friends.append(info|dict(nickname=fp.get("nickname",""),level=level(fp),stolen=fp["stolen"],victim=fp["victim"],safe=f["alias"] in p["safe"],guild=self._g_view(self._guild(f["uid"]),uid,now),
+                    protected=protected,mature=mature,stealable=stealable,dog=fp["dog"]))
             elif f["requester"]!=uid:requests.append(info)
             else:outgoing.append(info)
         visit=None
         if p["visit"]:
             try:
                 fr=self._friend(uid,p["visit"]);fp=json.loads(fr["data"])
-                visit=dict(alias=fr["alias"],nickname=fp.get("nickname",""),rev=fr["rev"],plots=[self._plotview(fp["plots"].get(str(i)),now) for i in range(fp["slots"])],protected=self._protected(fr["uid"],fp,r["alias"],p,now),dog=fp["dog"])
+                protected,allowed,mature,stealable=availability(fr,fp)
+                plots=[self._plotview(fp["plots"].get(str(i)),now) for i in range(fp["slots"])]
+                for plot in plots:
+                    if plot:plot["may_steal"]=bool(allowed and plot["mature"] and self._stealable(plot)>0)
+                visit=dict(alias=fr["alias"],nickname=fp.get("nickname",""),rev=fr["rev"],level=level(fp),plots=plots,protected=protected,dog=fp["dog"],stealable=stealable,
+                    may_pest=allowed and fr["alias"] in p.get("revenge",{}))
             except ValueError:pass
         ranking={}
         for field in ("xp","stolen","victim"):
@@ -195,16 +214,27 @@ class FriendFarm:
             p["plots"][str(slot)]=dict(id=token(),crop=k,ready=now+CROPS[k][2],base=CROPS[k][3],stolen=0,
                 water=1 if weather=="rain" else 0,need=2 if weather=="drought" else 1,pest=1 if weather=="pests" else 0,fert=0,notified=False)
             p["xp"]+=2
+            message=f"已种下{CROPS[k][0]}"
+            self._activity(p,{"kind":"plant","text":message,"at":int(now)})
         elif op=="harvest":
             plot=self._plot(p,slot,data.get("id"));need(now>=plot["ready"],"尚未成熟")
-            p["goods"][plot["crop"]]+=self._output(plot);del p["plots"][str(slot)];p["xp"]+=10
+            qty=self._output(plot)
+            p["goods"][plot["crop"]]+=qty;del p["plots"][str(slot)];p["xp"]+=10
+            message=f"收获 {qty} 个{CROPS[plot['crop']][0]}"
+            self._activity(p,{"kind":"harvest","text":message,"at":int(now)})
         elif op in ("water","deworm","fertilize"):
             plot=self._plot(p,slot,data.get("id"));self._help(plot,op);p["xp"]+=2
         elif op=="sell":
-            need(k in CROPS and p["goods"][k]>0,"没有此作物");p["goods"][k]-=1;p["coins"]+=self._price(k,d)
+            need(k in CROPS and p["goods"][k]>0,"没有此作物")
+            price=self._price(k,d);p["goods"][k]-=1;p["coins"]+=price
+            message=f"卖出{CROPS[k][0]} ×1，获得 {price} 金币"
+            self._activity(p,{"kind":"sell","text":message,"at":int(now)})
         elif op=="order":
             k=("cabbage","tomato","pumpkin")[d%3];need(p["order_day"]<d and p["goods"][k]>=10,"订单已完成或库存不足")
-            p["goods"][k]-=10;p["coins"]+=10*self._price(k,d)+20;p["order_day"]=d;p["xp"]+=25
+            reward=10*self._price(k,d)+20
+            p["goods"][k]-=10;p["coins"]+=reward;p["order_day"]=d;p["xp"]+=25
+            message=f"订单完成，获得 {reward} 金币"
+            self._activity(p,{"kind":"order","text":message,"at":int(now)})
         elif op=="expand":
             need(p["slots"]<24 and level(p)>=1+(p["slots"]-6)//3+1 and p["coins"]>=80,"未满足等级或金币条件")
             p["slots"]+=3;p["coins"]-=80
@@ -234,6 +264,9 @@ class FriendFarm:
             need(target is not None,"邀请不存在")
             if op=="accept":need(self.conn.execute("UPDATE ff_friend SET accepted=1 WHERE a=? AND b=? AND requester=? AND accepted=0",(*pair(uid,target[0]),target[0])).rowcount==1,"邀请已失效")
             else:need(self.conn.execute("DELETE FROM ff_friend WHERE a=? AND b=? AND accepted=0",pair(uid,target[0])).rowcount==1,"邀请已失效")
+        elif op=="home":
+            p["visit"]=""
+            message="已回到自己的农场"
         elif op in ("visit","safe","remove"):
             fr=self._friend(uid,data.get("alias"))
             if op=="visit":p["visit"]=fr["alias"]
@@ -251,6 +284,8 @@ class FriendFarm:
                 need(self.conn.execute("SELECT count(*) FROM ff_help WHERE actor=? AND day=?",(uid,d)).fetchone()[0]<10,"每日帮助最多10次")
                 need(self.conn.execute("INSERT OR IGNORE INTO ff_help VALUES(?,?,?,?,?)",(uid,fr["uid"],plot["id"],d,h)).rowcount==1,"已帮助过")
                 self._help(plot,h);p["xp"]+=3;fp["xp"]+=3
+                message="帮助好友"+{"water":"浇水","deworm":"除虫","fertilize":"施肥"}[h]
+                self._activity(p,{"kind":"help","from":fr["alias"],"text":message,"at":int(now)})
             else:
                 need(not self._protected(fr["uid"],fp,r["alias"],p,now),"好友受保护或在免偷名单")
                 if op=="steal":need(now>=plot["ready"] and self._stealable(plot)>0,"未成熟或已达偷菜上限")
@@ -265,7 +300,8 @@ class FriendFarm:
                     rev=fp.setdefault("revenge",{});rev[r["alias"]]=rev.pop(r["alias"],0)+n
                     while len(rev)>100:rev.pop(next(iter(rev)))
                     message=f"偷得 {n} 个{CROPS[plot['crop']][0]}"
-                    self._note(fp,{"from":r["alias"],"kind":"steal","text":f"被偷 {n} 个{CROPS[plot['crop']][0]}"})
+                    self._note(fp,{"from":r["alias"],"kind":"steal","text":f"被偷 {n} 个{CROPS[plot['crop']][0]}","at":int(now)})
+                    self._activity(p,{"from":fr["alias"],"kind":"steal-out","text":message,"at":int(now)})
                 else:
                     if not fp["scarecrow"]:plot["pest"]+=1;message="回访放虫成功"
                     else:message="被稻草人挡住"
